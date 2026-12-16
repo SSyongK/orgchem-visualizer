@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OrgChem Visualizer — 유기화학 RDKit 구조 학습</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">⬡</div>
+        <div>
+          <div class="brand-title">OrgChem Visualizer</div>
+          <div class="brand-sub">화합물 이름 → RDKit 구조 · 라디칼 · 위치 하이라이트</div>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" role="tablist">
+        <button class="tab-btn active" data-tab="visualizer" role="tab" aria-selected="true">
+          구조 탐색
+        </button>
+        <button class="tab-btn" data-tab="paper" role="tab" aria-selected="false">
+          📄 논문 구조 추출 <span id="paper-count-badge" class="badge-pill hidden">0</span>
+        </button>
+        <button class="tab-btn" data-tab="flashcards" role="tab" aria-selected="false">
+          플래시카드 <span id="deck-count-badge" class="badge-pill">0</span>
+        </button>
+      </nav>
+
+      <div class="topbar-actions">
+        <button id="btn-theme" class="icon-btn" title="다크/라이트 테마 전환">🌙</button>
+        <button id="btn-ai-settings" class="btn btn-ghost">⚙️ AI 설정</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- ==================== TAB 1: VISUALIZER ==================== -->
+    <section id="tab-visualizer" class="tab-panel active">
+      <div class="search-card">
+        <form id="search-form" class="search-row">
+          <div class="search-input-wrap">
+            <input
+              id="query-input"
+              type="text"
+              placeholder="예: alpha-benzamidoyl radical, ortho-halobenzamide, meta-nitrobenzoic acid, 2-bromobenzamide..."
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+          <select id="input-mode" class="mode-select" aria-label="입력 모드">
+            <option value="auto">자동 감지</option>
+            <option value="name">화합물 이름</option>
+            <option value="smiles">SMILES</option>
+          </select>
+          <button type="submit" id="btn-search" class="btn btn-primary">구조 그리기</button>
+        </form>
+
+        <div class="presets-wrap">
+          <span class="presets-label">빠른 예제:</span>
+          <div id="presets-list" class="presets-list"></div>
+        </div>
+
+        <div id="error-banner" class="error-banner hidden" role="alert"></div>
+      </div>
+
+      <div id="loading-state" class="loading-state hidden">
+        <div class="spinner"></div>
+        <span>RDKit으로 분자 구조와 위치를 해석하는 중...</span>
+      </div>
+
+      <div id="result-area" class="result-area hidden">
+        <div class="result-header">
+          <div>
+            <div class="title-line">
+              <h1 id="mol-title" class="mol-title"></h1>
+              <span id="mol-ko-name" class="mol-ko-name"></span>
+            </div>
+            <div class="meta-badges" id="meta-badges"></div>
+          </div>
+          <div class="header-actions">
+            <button id="btn-save-deck" class="btn btn-accent">＋ 단어장에 저장</button>
+          </div>
+        </div>
+
+        <div class="result-grid">
+          <!-- Left: RDKit 2D Canvas -->
+          <div class="card viewer-card">
+            <div class="viewer-toolbar">
+              <label class="toggle-chip">
+                <input type="checkbox" id="opt-labels" checked />
+                <span>위치/라디칼 주석</span>
+              </label>
+              <label class="toggle-chip">
+                <input type="checkbox" id="opt-highlights" checked />
+                <span>색상 하이라이트</span>
+              </label>
+              <label class="toggle-chip">
+                <input type="checkbox" id="opt-explicit-h" />
+                <span>수소(H) 표시</span>
+              </label>
+              <label class="toggle-chip">
+                <input type="checkbox" id="opt-indices" />
+                <span>원자 번호</span>
+              </label>
+            </div>
+
+            <div id="svg-stage" class="svg-stage"></div>
+
+            <div id="legend-bar" class="legend-bar"></div>
+
+            <div class="viewer-footer">
+              <div class="smiles-box">
+                <span class="smiles-label">SMILES</span>
+                <input id="smiles-editor" type="text" class="smiles-input" spellcheck="false" />
+                <button id="btn-apply-smiles" class="btn btn-sm btn-ghost" title="수정한 SMILES로 다시 그리기">적용</button>
+                <button id="btn-copy-smiles" class="btn btn-sm btn-ghost">복사</button>
+              </div>
+              <button id="btn-download-svg" class="btn btn-sm btn-ghost">SVG 저장</button>
+            </div>
+          </div>
+
+          <!-- Right: Explanation & Name Breakdown -->
+          <div class="side-column">
+            <div class="card info-card">
+              <h2 class="section-title">명명법 & 위치 분해</h2>
+              <div id="breakdown-list" class="breakdown-list"></div>
+
+              <h2 class="section-title" style="margin-top: 1.25rem;">구조 해설</h2>
+              <p id="mol-explanation" class="explanation-text"></p>
+
+              <div id="mechanism-tip-box" class="tip-box hidden">
+                <div class="tip-title">💡 반응 / 암기 포인트</div>
+                <p id="mechanism-tip-text"></p>
+              </div>
+
+              <div class="props-grid">
+                <div class="prop-item">
+                  <span class="prop-label">분자식</span>
+                  <span id="prop-formula" class="prop-value"></span>
+                </div>
+                <div class="prop-item">
+                  <span class="prop-label">분자량</span>
+                  <span id="prop-mw" class="prop-value"></span>
+                </div>
+                <div class="prop-item">
+                  <span class="prop-label">해석 출처</span>
+                  <span id="prop-source" class="prop-value"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Related Comparison Structures -->
+        <div id="related-section" class="card related-section hidden">
+          <div class="related-header">
+            <h2 class="section-title">함께 비교하면 헷갈리지 않는 구조</h2>
+            <span class="related-hint">카드를 클릭하면 해당 구조의 상세 해설로 이동합니다</span>
+          </div>
+          <div id="related-grid" class="related-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: PAPER EXTRACTOR ==================== -->
+    <section id="tab-paper" class="tab-panel">
+      <div class="paper-hero">
+        <div>
+          <h1 class="mol-title">논문 속 화합물 구조 한눈에 모으기</h1>
+          <p class="deck-sub">
+            유기화학 논문 PDF를 올리거나 초록·메커니즘 텍스트를 붙여넣으면 등장하는 라디칼·기질·시약 구조를 RDKit 카드로 정리해 드립니다.
+          </p>
+        </div>
+        <button id="btn-load-sample-paper" class="btn btn-accent">✨ 샘플 논문으로 체험하기</button>
+      </div>
+
+      <div class="card paper-upload-card">
+        <div class="paper-input-grid">
+          <!-- PDF Dropzone -->
+          <div id="paper-dropzone" class="dropzone" tabindex="0" role="button" aria-label="논문 PDF 파일 업로드">
+            <input id="paper-file-input" type="file" accept=".pdf,.txt" class="hidden" />
+            <div class="dropzone-icon">📄</div>
+            <div class="dropzone-title">논문 PDF 파일을 끌어다 놓거나 클릭하세요</div>
+            <div class="dropzone-sub">텍스트가 포함된 PDF 또는 .txt 파일 지원</div>
+            <div id="selected-file-pill" class="selected-file-pill hidden"></div>
+          </div>
+
+          <!-- Text Paste Area -->
+          <div class="paper-paste-box">
+            <label for="paper-text-input" class="paste-label">또는 논문 초록 / 본문 텍스트 직접 붙여넣기</label>
+            <textarea
+              id="paper-text-input"
+              rows="6"
+              placeholder="예: Treatment of ortho-halobenzamide with Bu3SnH and AIBN generates α-benzamidoyl radical via 1,5-HAT..."
+            ></textarea>
+          </div>
+        </div>
+
+        <div class="paper-controls">
+          <div class="paper-options">
+            <label class="toggle-chip">
+              <input type="checkbox" id="paper-opt-solvents" checked />
+              <span>용매(DMF, THF, toluene 등) 포함</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="paper-opt-ai" />
+              <span>AI 정밀 추출 함께 사용 (AI 설정 키 필요)</span>
+            </label>
+          </div>
+          <div class="paper-submit-wrap">
+            <button id="btn-clear-paper" class="btn btn-ghost">초기화</button>
+            <button id="btn-extract-paper" class="btn btn-primary">🔍 구조 긁어모으기</button>
+          </div>
+        </div>
+
+        <div id="paper-error" class="error-banner hidden" role="alert"></div>
+      </div>
+
+      <div id="paper-loading" class="loading-state hidden">
+        <div class="spinner"></div>
+        <span>논문에서 화합물·라디칼 이름을 추출하고 RDKit 구조 카드를 생성하는 중...</span>
+      </div>
+
+      <div id="paper-results" class="hidden">
+        <div class="card paper-summary-bar">
+          <div>
+            <div id="paper-result-filename" class="paper-summary-title"></div>
+            <div id="paper-result-summary" class="paper-summary-sub"></div>
+          </div>
+          <button id="btn-save-all-paper" class="btn btn-accent">＋ 핵심 구조 전체 단어장 저장</button>
+        </div>
+
+        <div id="paper-filter-bar" class="paper-filter-bar">
+          <button class="filter-chip active" data-role="all">전체</button>
+          <button class="filter-chip" data-role="radical">🔴 라디칼 / 중간체</button>
+          <button class="filter-chip" data-role="substrate">🟢 기질 / 생성물</button>
+          <button class="filter-chip" data-role="reagent">🔵 시약 / 개시제 / 촉매</button>
+          <button class="filter-chip" data-role="solvent">⚪ 용매</button>
+        </div>
+
+        <div id="paper-cards-grid" class="paper-cards-grid"></div>
+
+        <div id="paper-unresolved-box" class="card unresolved-box hidden">
+          <div class="section-title">추가로 감지된 후보 명칭 (자동 변환 미지원)</div>
+          <p class="related-hint" style="margin-bottom: 0.5rem;">
+            클릭해서 [구조 탐색]으로 검색하거나, AI 설정을 켜고 다시 분석해 보세요.
+          </p>
+          <div id="paper-unresolved-list" class="presets-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: FLASHCARDS ==================== -->
+    <section id="tab-flashcards" class="tab-panel">
+      <div class="deck-header">
+        <div>
+          <h1 class="mol-title">유기화학 구조 플래시카드</h1>
+          <p class="deck-sub">화합물 이름만 보고 머릿속으로 구조를 그린 뒤, [구조 확인]을 눌러 확인해 보세요.</p>
+        </div>
+        <div class="deck-mode-switch">
+          <button id="btn-quiz-mode" class="btn btn-primary">퀴즈 모드</button>
+          <button id="btn-list-mode" class="btn btn-ghost">전체 목록</button>
+        </div>
+      </div>
+
+      <!-- Quiz View -->
+      <div id="quiz-view" class="quiz-view">
+        <div id="quiz-empty" class="card empty-card hidden">
+          저장된 카드가 없습니다. 구조 탐색 탭에서 화합물을 검색하고 [단어장에 저장]을 눌러보세요.
+        </div>
+
+        <div id="quiz-card" class="card quiz-card hidden">
+          <div class="quiz-progress">
+            <span id="quiz-counter">1 / 3</span>
+            <span id="quiz-category" class="badge-tag"></span>
+          </div>
+
+          <div class="quiz-prompt">
+            <div class="quiz-question-label">이 이름의 구조를 머릿속으로 떠올려 보세요</div>
+            <div id="quiz-name" class="quiz-name"></div>
+          </div>
+
+          <div id="quiz-answer-area" class="quiz-answer-area hidden">
+            <div id="quiz-svg" class="quiz-svg"></div>
+            <p id="quiz-explanation" class="explanation-text"></p>
+            <div id="quiz-note" class="quiz-note"></div>
+          </div>
+
+          <div class="quiz-actions">
+            <button id="btn-reveal" class="btn btn-primary btn-lg">구조 확인하기</button>
+            <div id="quiz-grade-btns" class="quiz-grade-btns hidden">
+              <button id="btn-again" class="btn btn-danger">다시 복습</button>
+              <button id="btn-open-visualizer" class="btn btn-ghost">상세 분석 보기</button>
+              <button id="btn-known" class="btn btn-success">머릿속에 그려졌어요 ✓</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- List View -->
+      <div id="deck-list-view" class="deck-list-grid hidden"></div>
+    </section>
+  </main>
+
+  <!-- ==================== AI SETTINGS MODAL ==================== -->
+  <div id="ai-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="ai-modal-title">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="ai-modal-title">AI 보조 해석 설정 (선택 사항)</h2>
+        <button id="btn-close-modal" class="icon-btn">✕</button>
+      </div>
+      <p class="modal-desc">
+        기본 탑재된 유기화학 규칙·라디칼 라이브러리와 OPSIN/PubChem만으로도 대부분의 화합물이 무료·키 없이 그려집니다.
+        논문 속 아주 특수한 반응 중간체나 비표준 관용명까지 자동 해석하고 싶을 때만 API 키를 입력하세요.
+        (키는 브라우저 <code>localStorage</code>에만 저장됩니다.)
+      </p>
+
+      <div class="form-group">
+        <label for="ai-provider">AI 제공자</label>
+        <select id="ai-provider">
+          <option value="">사용 안 함 (로컬 규칙 + OPSIN/PubChem)</option>
+          <option value="gemini">Google Gemini (gemini-2.5-flash)</option>
+          <option value="openai">OpenAI (gpt-4o-mini)</option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label for="ai-key">API Key</label>
+        <input id="ai-key" type="password" placeholder="API 키 입력 (선택)" autocomplete="off" />
+      </div>
+
+      <div class="modal-footer">
+        <button id="btn-clear-ai" class="btn btn-ghost">초기화</button>
+        <button id="btn-save-ai" class="btn btn-primary">저장</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
