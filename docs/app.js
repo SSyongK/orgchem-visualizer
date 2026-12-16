@@ -9,6 +9,7 @@ const state = {
   paperFile: null,
   paperResult: null,
   paperRoleFilter: "all",
+  paperSearchText: "",
   darkMode: localStorage.getItem("orgchem_dark") === "true",
   aiProvider: localStorage.getItem("orgchem_ai_provider") || "",
   aiApiKey: localStorage.getItem("orgchem_ai_key") || "",
@@ -62,6 +63,10 @@ const els = {
   paperTextInput: document.getElementById("paper-text-input"),
   paperOptSolvents: document.getElementById("paper-opt-solvents"),
   paperOptAi: document.getElementById("paper-opt-ai"),
+  paperOptVision: document.getElementById("paper-opt-vision"),
+  visionPagesWrap: document.getElementById("vision-pages-wrap"),
+  paperVisionPages: document.getElementById("paper-vision-pages"),
+  paperCardSearch: document.getElementById("paper-card-search"),
   btnLoadSamplePaper: document.getElementById("btn-load-sample-paper"),
   btnExtractPaper: document.getElementById("btn-extract-paper"),
   btnClearPaper: document.getElementById("btn-clear-paper"),
@@ -359,19 +364,29 @@ async function runPaperExtraction() {
       }
     }
 
+    const useVision = Boolean(els.paperOptVision?.checked);
+    if ((els.paperOptAi.checked || useVision) && (!state.aiProvider || !state.aiApiKey)) {
+      showToast("AI 옵션을 쓰려면 우측 상단 [⚙️ AI 설정]에서 Gemini/OpenAI 키를 입력해 주세요.");
+    }
+
     const data = await Engine.extractStructuresFromPaper({
       text,
       filename,
       pageCount,
+      pdfFile: state.paperFile,
       darkMode: state.darkMode,
       includeSolvents: els.paperOptSolvents.checked,
       useAi: els.paperOptAi.checked,
+      useVision,
+      visionPages: els.paperVisionPages?.value || "1-4",
       aiProvider: state.aiProvider,
       aiApiKey: state.aiApiKey,
     });
 
     state.paperResult = data;
     state.paperRoleFilter = "all";
+    state.paperSearchText = "";
+    if (els.paperCardSearch) els.paperCardSearch.value = "";
     els.paperCountBadge.textContent = String(data.cards.length);
     els.paperCountBadge.classList.remove("hidden");
     renderPaperResults();
@@ -432,9 +447,10 @@ async function openPaperCardInVisualizer(card) {
 }
 
 async function savePaperCardToDeck(card) {
+  const deckTitle = card.compound_label ? `[${card.compound_label}] ${card.name}` : card.name;
   Engine.addDeckCard({
     query: card.query || card.name,
-    display_name: card.name,
+    display_name: deckTitle,
     smiles: card.smiles,
     category: card.role_label,
     explanation: card.explanation || "",
@@ -443,7 +459,7 @@ async function savePaperCardToDeck(card) {
     atom_notes: card.highlight_spec?.atom_notes || {},
     atom_highlights: card.highlight_spec?.atom_highlights || {},
   });
-  showToast(`'${card.name}' 단어장에 저장!`);
+  showToast(`'${deckTitle}' 단어장에 저장!`);
   await loadDeck();
 }
 
@@ -451,29 +467,53 @@ function renderPaperResults() {
   const data = state.paperResult;
   if (!data) return;
 
-  els.paperResultFilename.textContent = `📄 ${data.filename} (${data.page_count}페이지 · ${data.char_count.toLocaleString()}자 분석${data.used_ai ? " · AI 포함" : ""})`;
+  const aiTag = data.vision_pages?.length
+    ? ` · AI Scheme 그림(p.${data.vision_pages.join(",")})`
+    : data.used_ai
+    ? " · AI 포함"
+    : "";
+  els.paperResultFilename.textContent = `📄 ${data.filename} (${data.page_count}페이지 · ${data.char_count.toLocaleString()}자 분석${aiTag})`;
   els.paperResultSummary.textContent = data.summary;
 
   els.paperFilterBar.querySelectorAll(".filter-chip").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.role === state.paperRoleFilter);
   });
 
-  const filtered =
-    state.paperRoleFilter === "all"
-      ? data.cards
-      : data.cards.filter((c) => c.role === state.paperRoleFilter);
+  let filtered = data.cards;
+  if (state.paperRoleFilter === "numbered") {
+    filtered = filtered.filter((c) => Boolean(c.compound_label));
+  } else if (state.paperRoleFilter !== "all") {
+    filtered = filtered.filter((c) => c.role === state.paperRoleFilter);
+  }
+
+  const q = (state.paperSearchText || "").trim().toLowerCase();
+  if (q) {
+    filtered = filtered.filter(
+      (c) =>
+        (c.compound_label || "").toLowerCase().includes(q) ||
+        (c.name || "").toLowerCase().includes(q) ||
+        (c.korean_name || "").toLowerCase().includes(q) ||
+        (c.matched_text || "").toLowerCase().includes(q)
+    );
+  }
 
   els.paperCardsGrid.innerHTML = "";
   if (filtered.length === 0) {
-    els.paperCardsGrid.innerHTML = `<div class="card empty-card" style="grid-column: 1 / -1;">선택한 분류에 해당하는 추출 구조가 없습니다.</div>`;
+    els.paperCardsGrid.innerHTML = `<div class="card empty-card" style="grid-column: 1 / -1;">조건에 맞는 추출 구조가 없습니다.</div>`;
   } else {
     filtered.forEach((card) => {
       const div = document.createElement("div");
       div.className = "card paper-mol-card";
+      const numBadge = card.compound_label
+        ? `<span class="compound-num-badge">${escapeHtml(card.compound_label)}</span>`
+        : "";
       div.innerHTML = `
         <div class="paper-card-top">
-          <span class="role-badge role-${card.role}">${escapeHtml(card.role_label)}</span>
-          <span class="mention-badge">${card.mentions}회 언급 · ${escapeHtml(card.formula)}</span>
+          <div class="paper-card-badges">
+            ${numBadge}
+            <span class="role-badge role-${card.role}">${escapeHtml(card.role_label)}</span>
+          </div>
+          <span class="mention-badge">${card.mentions}회 · ${escapeHtml(card.formula)}</span>
         </div>
         <div class="paper-card-svg">${card.svg}</div>
         <div>
@@ -482,7 +522,7 @@ function renderPaperResults() {
         </div>
         ${
           card.context_snippet
-            ? `<div class="paper-context-quote">"${highlightMatchInSnippet(card.context_snippet, card.matched_text)}"</div>`
+            ? `<div class="paper-context-quote">"${highlightMatchInSnippet(card.context_snippet, card.compound_label || card.matched_text)}"</div>`
             : ""
         }
         <p class="breakdown-meaning">${escapeHtml(card.explanation || "")}</p>
@@ -733,6 +773,22 @@ els.paperFilterBar.querySelectorAll(".filter-chip").forEach((btn) => {
     renderPaperResults();
   });
 });
+
+if (els.paperCardSearch) {
+  els.paperCardSearch.addEventListener("input", (e) => {
+    state.paperSearchText = e.target.value;
+    renderPaperResults();
+  });
+}
+
+if (els.paperOptVision) {
+  els.paperOptVision.addEventListener("change", () => {
+    els.visionPagesWrap?.classList.toggle("hidden", !els.paperOptVision.checked);
+    if (els.paperOptVision.checked && (!state.aiProvider || !state.aiApiKey)) {
+      showToast("우측 상단 [⚙️ AI 설정]에서 Gemini 또는 OpenAI 키를 입력하면 PDF 그림 분석이 작동합니다.");
+    }
+  });
+}
 els.btnSaveAllPaper.addEventListener("click", async () => {
   if (!state.paperResult?.cards?.length) return;
   const targets = state.paperResult.cards.filter((c) => c.role === "radical" || c.role === "substrate");

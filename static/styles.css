@@ -1230,3 +1230,82 @@ body.dark .role-badge.role-reagent { color: #60a5fa; }
   padding: 1rem 1.2rem;
 }
 
+.paper-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
+.paper-filter-row .paper-filter-bar {
+  margin-bottom: 0;
+}
+
+.paper-card-search {
+  min-width: 220px;
+  padding: 0.42rem 0.8rem;
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.84rem;
+  outline: none;
+}
+
+.paper-card-search:focus {
+  border-color: var(--primary);
+}
+
+.paper-card-badges {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.compound-num-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.16rem 0.55rem;
+  border-radius: 7px;
+  background: linear-gradient(135deg, #1e293b, #334155);
+  color: #fff;
+  font-size: 0.8rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+
+body.dark .compound-num-badge {
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+  color: #0f172a;
+}
+
+.pages-input-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.2rem 0.55rem;
+}
+
+.pages-input-chip input {
+  width: 56px;
+  border: none;
+  background: var(--surface-alt);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 0.12rem 0.35rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+

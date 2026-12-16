@@ -738,26 +738,7 @@
       }
     }
 
-    const opsin = await fetchOpsin(engQuery);
-    if (opsin?.smiles) {
-      return buildResponse({
-        query,
-        display_name: engQuery,
-        korean_name: engQuery !== norm ? query : null,
-        category: "표준 유기화합물 (IUPAC)",
-        source: "OPSIN IUPAC 파서",
-        smiles: opsin.smiles,
-        highlight_spec: {},
-        breakdown: [
-          { part: engQuery, meaning: "OPSIN IUPAC 명명법 파서가 이름에서 직접 구조(SMILES)를 생성했습니다.", role: "scaffold" },
-        ],
-        explanation: `'${engQuery}'의 IUPAC/체계명을 OPSIN 파서로 해석하여 RDKit.js로 시각화했습니다.`,
-        mechanism_tip: null,
-        related_raw: [],
-        options,
-      });
-    }
-
+    // Try PubChem first in browser (full CORS support & fast), then OPSIN fallback
     const pubchem = await fetchPubchem(engQuery);
     if (pubchem?.smiles) {
       const breakdown = [
@@ -774,6 +755,26 @@
         highlight_spec: {},
         breakdown,
         explanation: `PubChem에서 '${engQuery}' 구조를 조회하여 RDKit.js로 렌더링했습니다.`,
+        mechanism_tip: null,
+        related_raw: [],
+        options,
+      });
+    }
+
+    const opsin = await fetchOpsin(engQuery);
+    if (opsin?.smiles) {
+      return buildResponse({
+        query,
+        display_name: engQuery,
+        korean_name: engQuery !== norm ? query : null,
+        category: "표준 유기화합물 (IUPAC)",
+        source: "OPSIN IUPAC 파서",
+        smiles: opsin.smiles,
+        highlight_spec: {},
+        breakdown: [
+          { part: engQuery, meaning: "OPSIN IUPAC 명명법 파서가 이름에서 직접 구조(SMILES)를 생성했습니다.", role: "scaffold" },
+        ],
+        explanation: `'${engQuery}'의 IUPAC/체계명을 OPSIN 파서로 해석하여 RDKit.js로 시각화했습니다.`,
         mechanism_tip: null,
         related_raw: [],
         options,
@@ -813,6 +814,58 @@
             temperature: 0.1,
             response_format: { type: "json_object" },
             messages: [{ role: "user", content: prompt }],
+          }),
+        });
+        if (!resp.ok) return null;
+        const data = await resp.json();
+        return JSON.parse(data.choices[0].message.content);
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  async function callLlmVisionJson(prompt, base64Images, provider, apiKey) {
+    if (!provider || !apiKey || !Array.isArray(base64Images) || base64Images.length === 0) return null;
+    try {
+      if (provider === "gemini") {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const parts = [{ text: prompt }];
+        for (const b64 of base64Images) {
+          parts.push({ inline_data: { mime_type: "image/jpeg", data: b64 } });
+        }
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts }],
+            generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
+          }),
+        });
+        if (!resp.ok) return null;
+        const data = await resp.json();
+        return JSON.parse(data.candidates[0].content.parts[0].text);
+      }
+      if (provider === "openai") {
+        const content = [{ type: "text", text: prompt }];
+        for (const b64 of base64Images) {
+          content.push({
+            type: "image_url",
+            image_url: { url: `data:image/jpeg;base64,${b64}`, detail: "high" },
+          });
+        }
+        const resp = await fetch("https://api.openai.com/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model: "gpt-4o-mini",
+            temperature: 0.1,
+            response_format: { type: "json_object" },
+            messages: [{ role: "user", content }],
           }),
         });
         if (!resp.ok) return null;
@@ -989,6 +1042,146 @@
     return "substrate";
   }
 
+  function parsePageRange(spec, maxPages) {
+    const raw = String(spec || "1-4").trim();
+    const pages = new Set();
+    for (const part of raw.split(",")) {
+      const p = part.trim();
+      if (!p) continue;
+      const range = p.match(/^(\d+)\s*-\s*(\d+)$/);
+      if (range) {
+        const start = Math.max(1, Math.min(Number(range[1]), maxPages));
+        const end = Math.max(start, Math.min(Number(range[2]), maxPages));
+        for (let i = start; i <= end && pages.size < 6; i++) pages.add(i);
+      } else if (/^\d+$/.test(p)) {
+        const num = Number(p);
+        if (num >= 1 && num <= maxPages && pages.size < 6) pages.add(num);
+      }
+    }
+    if (pages.size === 0) {
+      for (let i = 1; i <= Math.min(4, maxPages); i++) pages.add(i);
+    }
+    return Array.from(pages).sort((a, b) => a - b);
+  }
+
+  async function renderPdfPagesToImages(file, pageSpec = "1-4") {
+    if (!window.pdfjsLib) throw new Error("PDF.js 라이브러리가 로드되지 않았습니다.");
+    const arrayBuffer = await file.arrayBuffer();
+    const pdf = await window.pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+    const pageNums = parsePageRange(pageSpec, pdf.numPages);
+    const images = [];
+
+    for (const num of pageNums) {
+      const page = await pdf.getPage(num);
+      const viewport = page.getViewport({ scale: 1.5 });
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(viewport.width);
+      canvas.height = Math.round(viewport.height);
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+      images.push(dataUrl.split(",")[1]);
+    }
+    return { images, analyzedPages: pageNums };
+  }
+
+  const INVALID_LABEL_RE =
+    /^(?:1H|2H|13C|15N|19F|31P|2D|3D|1e|2e|1s|2s|2p|3p|3d|4f|\d+(?:mg|mL|ml|uL|ul|kg|hr|min|sec|eq|equiv|mol|mmol|umol|nm|mm|cm|kV|eV|Hz|MHz|GHz|bar|atm|wt|vol|M|N|K|C))$/;
+
+  const STOP_PRECEDING_WORDS = new Set([
+    "of", "from", "with", "to", "in", "by", "as", "and", "or", "the", "a", "an",
+    "for", "using", "via", "into", "afforded", "gave", "yielded", "furnished",
+    "provided", "produced", "generated", "formed", "delivered", "isolated",
+    "prepared", "synthesized", "synthesis", "preparation", "compound", "product",
+    "substrate", "intermediate", "derivative", "derivatives", "such",
+    "namely", "example", "examples", "including", "obtained", "converted",
+    "nucleophilic", "electrophilic", "corresponding", "desired", "target",
+    "substituted", "unsubstituted", "various", "novel", "key", "major", "minor",
+    "free", "cyclic", "acyclic", "aromatic", "aliphatic", "primary", "secondary", "tertiary",
+  ]);
+
+  function isValidCompoundLabel(lbl) {
+    const s = String(lbl || "").trim();
+    if (!s || s.length > 6) return false;
+    if (INVALID_LABEL_RE.test(s)) return false;
+    return /^(?:\d{1,3}[a-z]{1,2}'?|S\d{1,3}[a-z]{0,2})$/.test(s);
+  }
+
+  function cleanExtractedChemPhrase(raw) {
+    const s = String(raw || "").replace(/^[ \t\r\n.,;:()[\]{}"']+|[ \t\r\n.,;:()[\]{}"']+$/g, "");
+    if (!s) return "";
+    const tokens = s.split(/\s+/);
+    const kept = [];
+    for (let i = tokens.length - 1; i >= 0; i--) {
+      const low = tokens[i].toLowerCase().replace(/[.,;:]+$/g, "");
+      if (STOP_PRECEDING_WORDS.has(low)) break;
+      kept.push(tokens[i]);
+      if (kept.length >= 5) break;
+    }
+    const candidate = kept
+      .reverse()
+      .join(" ")
+      .replace(/^[ \t\r\n.,;:()[\]{}"']+|[ \t\r\n.,;:()[\]{}"']+$/g, "");
+    if (candidate.length < 5 || !/[a-zA-Z]{4,}/.test(candidate)) return "";
+    const chemHint =
+      /(?:amide|one|ol|al|ane|ene|yne|ate|ite|ide|ine|acid|ester|ketone|ether|radical|benzene|phenyl|benzyl|benzoyl|indole|indolin|pyridine|pyrrole|furan|thiophene|quinoline|lactam|lactone|nitrile|silane|borane|urea|oxime|hydraz|azo|nitro|chloro|bromo|iodo|fluoro|halo|methyl|ethyl|propyl|butyl|methoxy|ethoxy|amino|hydroxy|\d+-|N-|N,N-|o-|m-|p-|ortho-|meta-|para-|alpha-|beta-|α-|β-)/i;
+    return chemHint.test(candidate) ? candidate : "";
+  }
+
+  function extractNumberedCompounds(text) {
+    const found = [];
+    const seenLabels = new Set();
+
+    // Pattern 1: "<chemical name> (10a)" or "<chemical name> (12a)."
+    const parenRe = /\((\d{1,3}[a-z]{1,2}'?|S\d{1,3}[a-z]{0,2})\)/g;
+    let m;
+    while ((m = parenRe.exec(text)) !== null) {
+      const label = m[1];
+      if (!isValidCompoundLabel(label) || seenLabels.has(label)) continue;
+      const winStart = Math.max(0, m.index - 110);
+      const before = text.slice(winStart, m.index);
+      const parts = before.split(/(?:\n|\.\s+|;\s+|:\s+|,\s+)/);
+      const chunk = parts[parts.length - 1] || before;
+      const name = cleanExtractedChemPhrase(chunk);
+      if (name) {
+        seenLabels.add(label);
+        const { snippet } = findContextSnippet(text, new RegExp(`\\(${escapeRegex(label)}\\)`, "g"));
+        found.push({ label, name, snippet });
+      }
+    }
+
+    // Pattern 2: "Compound 10a: <chemical name>" or "10a: <chemical name>"
+    const colonRe = /(?:^|\n|\.\s+)(?:Compound\s+)?(\d{1,3}[a-z]{1,2}'?|S\d{1,3}[a-z]{0,2})\s*:\s*([^\n.;]{5,90})/gi;
+    while ((m = colonRe.exec(text)) !== null) {
+      const label = m[1];
+      if (!isValidCompoundLabel(label) || seenLabels.has(label)) continue;
+      const name = cleanExtractedChemPhrase(m[2]);
+      if (name) {
+        seenLabels.add(label);
+        const { snippet } = findContextSnippet(text, new RegExp(`\\b${escapeRegex(label)}\\s*:`, "g"));
+        found.push({ label, name, snippet });
+      }
+    }
+
+    return found;
+  }
+
+  function findAdjacentLabel(text, matchedPhrase) {
+    if (!matchedPhrase) return null;
+    const pat = new RegExp(
+      `${escapeRegex(matchedPhrase)}s?\\s*(?:\\(\\s*(\\d{1,3}[a-z]{1,2}'?|S\\d{1,3}[a-z]{0,2})\\s*\\)|\\s+(\\d{1,3}[a-z]{1,2}'?))(?![A-Za-z0-9])`,
+      "i"
+    );
+    const m = pat.exec(text);
+    if (m) {
+      const lbl = m[1] || m[2];
+      if (lbl && isValidCompoundLabel(lbl)) return lbl;
+    }
+    return null;
+  }
+
   function extractIupacCandidates(text) {
     const suffixes =
       "benzamide|benzamides|benzoic acid|benzaldehyde|aniline|phenol|toluene|anisole|" +
@@ -1025,16 +1218,19 @@
     text,
     filename = "붙여넣은 논문 텍스트",
     pageCount = 1,
+    pdfFile = null,
     darkMode = false,
     includeSolvents = true,
     useAi = false,
+    useVision = false,
+    visionPages = "1-4",
     aiProvider = "",
     aiApiKey = "",
   }) {
     await initRDKit();
     const cleanedText = cleanPaperText(text);
-    if (!cleanedText || cleanedText.length < 10) {
-      throw new Error("분석할 논문 텍스트가 비어 있거나 너무 짧습니다. (스캔된 이미지 PDF인 경우 텍스트 추출이 되지 않을 수 있습니다.)");
+    if ((!cleanedText || cleanedText.length < 10) && !(useVision && pdfFile)) {
+      throw new Error("분석할 논문 텍스트가 비어 있거나 너무 짧습니다. (스캔된 이미지 PDF라면 'PDF Scheme 그림도 AI로 분석' 옵션을 사용해 보세요.)");
     }
 
     const normText = normalizeQuery(cleanedText);
@@ -1049,6 +1245,7 @@
     const cardsByKey = new Map();
     const matchedLower = new Set();
     let usedAi = false;
+    let visionPagesAnalyzed = [];
 
     function addCardIfNew(card) {
       const dummySig = Object.entries(card.highlight_spec?.dummy_labels || {})
@@ -1061,6 +1258,115 @@
       } else {
         const existing = cardsByKey.get(key);
         existing.mentions = Math.max(existing.mentions, card.mentions);
+        if (card.compound_label && !existing.compound_label) {
+          existing.compound_label = card.compound_label;
+        } else if (
+          card.compound_label &&
+          existing.compound_label &&
+          !existing.compound_label.split(", ").includes(card.compound_label)
+        ) {
+          existing.compound_label = `${existing.compound_label}, ${card.compound_label}`;
+        }
+      }
+    }
+
+    const unresolved = [];
+
+    // 0. Numbered compounds in Experimental/SI/body text: e.g. "2-methylisoindolin-1-one (12a)", "2-bromo-N,N-dimethylbenzamide (10a)"
+    const numberedPairs = extractNumberedCompounds(normText).slice(0, 25);
+    if (numberedPairs.length > 0) {
+      const numResolved = await Promise.all(
+        numberedPairs.map(async (pair) => {
+          const { label, name, snippet } = pair;
+          let res = tryCurated(name, renderOpts) || trySubstitutedAromatic(name, renderOpts);
+          if (!res) {
+            const low = name.toLowerCase();
+            const dItem = DATA.PAPER_COMPOUND_DICT.find((it) =>
+              it.aliases.some((a) => a.toLowerCase() === low)
+            );
+            if (dItem) {
+              try {
+                const rendered = renderMoleculeSvg(
+                  dItem.smiles,
+                  { dummy_labels: dItem.dummy_labels || {} },
+                  renderOpts
+                );
+                return { label, name, snippet, dictHit: { dItem, rendered } };
+              } catch {
+                // fall through
+              }
+            }
+            try {
+              res = await tryExternalApis(name, renderOpts);
+            } catch {
+              res = null;
+            }
+          }
+          return { label, name, snippet, res };
+        })
+      );
+
+      for (const item of numResolved) {
+        const { label, name, snippet, res, dictHit } = item;
+        matchedLower.add(name.toLowerCase());
+        const lblCount = findContextSnippet(
+          normText,
+          new RegExp(`(?<![A-Za-z0-9])${escapeRegex(label)}(?![A-Za-z0-9])`, "g")
+        ).count;
+
+        if (dictHit) {
+          const { dItem, rendered } = dictHit;
+          addCardIfNew({
+            id: String(Math.random()).slice(2, 10),
+            compound_label: label,
+            name: dItem.name,
+            korean_name: dItem.korean_name || null,
+            matched_text: `${name} (${label})`,
+            query: dItem.aliases[0],
+            role: dItem.role,
+            role_label: DATA.ROLE_LABELS[dItem.role],
+            category: `논문 번호 화합물 (${label})`,
+            source: "논문 번호-구조 자동 매칭",
+            smiles: dItem.smiles,
+            canonical_smiles: rendered.meta.canonical_smiles,
+            formula: rendered.meta.formula,
+            has_radical: rendered.meta.has_radical,
+            has_generic_atoms: rendered.meta.has_generic_atoms,
+            mentions: Math.max(lblCount, 1),
+            context_snippet: snippet,
+            explanation: dItem.explanation,
+            svg: rendered.svg,
+            legend: rendered.legend,
+            highlight_spec: rendered.highlight_spec,
+          });
+        } else if (res) {
+          const role = res.has_radical || name.toLowerCase().includes("radical") ? "radical" : "substrate";
+          addCardIfNew({
+            id: String(Math.random()).slice(2, 10),
+            compound_label: label,
+            name: res.display_name,
+            korean_name: res.korean_name,
+            matched_text: `${name} (${label})`,
+            query: name,
+            role,
+            role_label: DATA.ROLE_LABELS[role],
+            category: `논문 번호 화합물 (${label})`,
+            source: `논문 번호 매칭 + ${res.source}`,
+            smiles: res.smiles,
+            canonical_smiles: res.canonical_smiles,
+            formula: res.formula,
+            has_radical: res.has_radical,
+            has_generic_atoms: res.has_generic_atoms,
+            mentions: Math.max(lblCount, 1),
+            context_snippet: snippet,
+            explanation: res.explanation,
+            svg: res.svg,
+            legend: res.legend,
+            highlight_spec: res.highlight_spec,
+          });
+        } else {
+          unresolved.push(`${label}: ${name}`);
+        }
       }
     }
 
@@ -1086,6 +1392,7 @@
           const role = inferCuratedRole(entry);
           addCardIfNew({
             id: crypto.randomUUID ? crypto.randomUUID().slice(0, 8) : String(Math.random()).slice(2, 10),
+            compound_label: findAdjacentLabel(normText, bestAlias),
             name: res.display_name,
             korean_name: res.korean_name,
             matched_text: bestAlias,
@@ -1136,6 +1443,7 @@
         matchedLower.add(low);
         addCardIfNew({
           id: String(Math.random()).slice(2, 10),
+          compound_label: findAdjacentLabel(normText, phrase),
           name: res.display_name,
           korean_name: res.korean_name,
           matched_text: phrase,
@@ -1187,6 +1495,7 @@
           );
           addCardIfNew({
             id: String(Math.random()).slice(2, 10),
+            compound_label: findAdjacentLabel(cleanedText, firstMatch),
             name: item.name,
             korean_name: item.korean_name || null,
             matched_text: firstMatch,
@@ -1217,7 +1526,6 @@
     const iupacCandidates = extractIupacCandidates(normText)
       .filter((c) => !matchedLower.has(c.toLowerCase()))
       .slice(0, 20);
-    const unresolved = [];
 
     if (iupacCandidates.length > 0) {
       const resolved = await Promise.all(
@@ -1236,6 +1544,7 @@
           const role = res.has_radical || cand.toLowerCase().includes("radical") ? "radical" : "substrate";
           addCardIfNew({
             id: String(Math.random()).slice(2, 10),
+            compound_label: findAdjacentLabel(normText, cand),
             name: res.display_name,
             korean_name: res.korean_name,
             matched_text: cand,
@@ -1262,18 +1571,44 @@
       }
     }
 
-    // 5. Optional AI extraction
-    if (useAi && aiProvider && aiApiKey) {
-      const excerpt = cleanedText.slice(0, 16000);
-      const prompt =
-        "You are an expert organic chemistry paper analyzer. Extract up to 16 key chemical structures mentioned in the following organic chemistry paper text " +
-        '(focus on reactive intermediates/radicals, substrates, products, and key reagents/catalysts). Return ONLY valid JSON: ' +
-        '{"compounds": [{"name": str, "korean_name": str, "matched_text": str, "role": "radical"|"substrate"|"reagent"|"solvent", "smiles": str, "dummy_labels": {"1": "X" or "R"}, "explanation": str (Korean, 1-2 sentences)}]}. ' +
-        "SMILES MUST be valid RDKit SMILES.\n\nPaper text:\n" +
-        excerpt;
-      const aiData = await callLlmJson(prompt, aiProvider, aiApiKey);
+    // 5. Optional AI extraction (text + optional PDF Scheme multimodal Vision!)
+    if ((useAi || useVision) && aiProvider && aiApiKey) {
+      let aiData = null;
+
+      if (useVision && pdfFile && pdfFile.name.toLowerCase().endsWith(".pdf")) {
+        try {
+          const { images, analyzedPages } = await renderPdfPagesToImages(pdfFile, visionPages);
+          visionPagesAnalyzed = analyzedPages;
+          const visionPrompt =
+            "You are an expert organic chemistry paper analyzer reading PDF page images (Schemes, Tables, Equations). " +
+            "Extract up to 18 drawn chemical structures that have compound number labels (such as 1a, 2a, 10a, 12a, 12b, etc.) " +
+            "or key reactive intermediates/radicals/products drawn in the Schemes. " +
+            "Return ONLY valid JSON: " +
+            '{"compounds": [{"compound_label": str or null (e.g. "10a", "12a"), "name": str (IUPAC or descriptive name), "korean_name": str, "matched_text": str, "role": "radical"|"substrate"|"reagent"|"solvent", "smiles": str, "dummy_labels": {"1": "X" or "R"}, "explanation": str (Korean, 1-2 sentences describing what this compound is in the Scheme/Table, including yield if visible)}]}. ' +
+            "CRITICAL: SMILES MUST be valid RDKit SMILES. Double-check ring closures and valences. Use [CH], [CH2], [NH], [O], [c] for radical centers and [*:1], [*:2] with dummy_labels for generic R/X/Ar groups.\n\n" +
+            `Context text excerpt:\n${cleanedText.slice(0, 6000)}`;
+          aiData = await callLlmVisionJson(visionPrompt, images, aiProvider, aiApiKey);
+        } catch {
+          aiData = null;
+        }
+      }
+
+      if (!aiData && useAi && cleanedText.length >= 10) {
+        const excerpt = cleanedText.slice(0, 16000);
+        const prompt =
+          "You are an expert organic chemistry paper analyzer. Extract up to 16 key chemical structures mentioned in the following organic chemistry paper text " +
+          '(focus on synthesized numbered compounds like 10a, 12a, reactive intermediates/radicals, substrates, products, and key reagents/catalysts). Return ONLY valid JSON: ' +
+          '{"compounds": [{"compound_label": str or null (e.g. "10a", "12a"), "name": str, "korean_name": str, "matched_text": str, "role": "radical"|"substrate"|"reagent"|"solvent", "smiles": str, "dummy_labels": {"1": "X" or "R"}, "explanation": str (Korean, 1-2 sentences)}]}. ' +
+          "SMILES MUST be valid RDKit SMILES.\n\nPaper text:\n" +
+          excerpt;
+        aiData = await callLlmJson(prompt, aiProvider, aiApiKey);
+      }
+
       if (Array.isArray(aiData?.compounds) && aiData.compounds.length > 0) {
         usedAi = true;
+        const srcTag = visionPagesAnalyzed.length > 0
+          ? `AI Scheme 그림 분석 (p.${visionPagesAnalyzed.join(",")}) + RDKit.js 검증`
+          : "AI 논문 추출 + RDKit.js 검증";
         for (const item of aiData.compounds) {
           if (!item?.smiles) continue;
           const role = DATA.ROLE_LABELS[item.role] ? item.role : "substrate";
@@ -1284,20 +1619,22 @@
               { dummy_labels: item.dummy_labels || {} },
               renderOpts
             );
-            const matched = item.matched_text || item.name || "";
+            const lbl = item.compound_label ? String(item.compound_label).trim() : null;
+            const matched = item.matched_text || lbl || item.name || "";
             const { count, snippet } = matched
               ? findContextSnippet(cleanedText, new RegExp(escapeRegex(matched), "gi"))
               : { count: 1, snippet: "" };
             addCardIfNew({
               id: String(Math.random()).slice(2, 10),
+              compound_label: lbl,
               name: item.name || matched,
               korean_name: item.korean_name || null,
               matched_text: matched,
               query: item.smiles,
               role,
               role_label: DATA.ROLE_LABELS[role],
-              category: `AI 추출 (${DATA.ROLE_LABELS[role]})`,
-              source: "AI 논문 추출 + RDKit.js 검증",
+              category: lbl ? `Scheme/논문 추출 (${lbl})` : `AI 추출 (${DATA.ROLE_LABELS[role]})`,
+              source: srcTag,
               smiles: item.smiles,
               canonical_smiles: rendered.meta.canonical_smiles,
               formula: rendered.meta.formula,
@@ -1319,11 +1656,13 @@
 
     const cards = Array.from(cardsByKey.values()).sort(
       (a, b) =>
+        (a.compound_label ? 0 : 1) - (b.compound_label ? 0 : 1) ||
         (ROLE_ORDER[a.role] ?? 9) - (ROLE_ORDER[b.role] ?? 9) ||
         b.mentions - a.mentions ||
         a.name.localeCompare(b.name)
     );
 
+    const numCnt = cards.filter((c) => Boolean(c.compound_label)).length;
     const radCnt = cards.filter((c) => c.role === "radical").length;
     const subCnt = cards.filter((c) => c.role === "substrate").length;
     const reagCnt = cards.filter((c) => c.role === "reagent").length;
@@ -1334,9 +1673,10 @@
       page_count: pageCount,
       char_count: cleanedText.length,
       used_ai: usedAi,
-      summary: `총 ${cards.length}개 구조 추출 (라디칼/중간체 ${radCnt} · 기질/생성물 ${subCnt} · 시약/촉매 ${reagCnt} · 용매 ${solvCnt})`,
+      vision_pages: visionPagesAnalyzed,
+      summary: `총 ${cards.length}개 구조 추출 (번호 화합물 ${numCnt} · 라디칼/중간체 ${radCnt} · 기질/생성물 ${subCnt} · 시약/촉매 ${reagCnt} · 용매 ${solvCnt})`,
       cards,
-      unresolved_candidates: unresolved.slice(0, 10),
+      unresolved_candidates: unresolved.slice(0, 15),
     };
   }
 

@@ -203,11 +203,19 @@
           <div class="paper-options">
             <label class="toggle-chip">
               <input type="checkbox" id="paper-opt-solvents" checked />
-              <span>용매(DMF, THF, toluene 등) 포함</span>
+              <span>용매 포함</span>
             </label>
             <label class="toggle-chip">
               <input type="checkbox" id="paper-opt-ai" />
-              <span>AI 정밀 추출 함께 사용 (AI 설정 키 필요)</span>
+              <span>AI 텍스트 정밀 추출</span>
+            </label>
+            <label class="toggle-chip" title="PDF 페이지를 이미지로 변환해 Scheme/Table 속 10a, 12a 그림 구조를 AI로 읽습니다">
+              <input type="checkbox" id="paper-opt-vision" />
+              <span>🖼️ PDF Scheme 그림 분석 (AI)</span>
+            </label>
+            <label id="vision-pages-wrap" class="pages-input-chip hidden">
+              <span>페이지</span>
+              <input type="text" id="paper-vision-pages" value="1-4" placeholder="1-4" aria-label="분석할 PDF 페이지" />
             </label>
           </div>
           <div class="paper-submit-wrap">
@@ -233,12 +241,22 @@
           <button id="btn-save-all-paper" class="btn btn-accent">＋ 핵심 구조 전체 단어장 저장</button>
         </div>
 
-        <div id="paper-filter-bar" class="paper-filter-bar">
-          <button class="filter-chip active" data-role="all">전체</button>
-          <button class="filter-chip" data-role="radical">🔴 라디칼 / 중간체</button>
-          <button class="filter-chip" data-role="substrate">🟢 기질 / 생성물</button>
-          <button class="filter-chip" data-role="reagent">🔵 시약 / 개시제 / 촉매</button>
-          <button class="filter-chip" data-role="solvent">⚪ 용매</button>
+        <div class="paper-filter-row">
+          <div id="paper-filter-bar" class="paper-filter-bar">
+            <button class="filter-chip active" data-role="all">전체</button>
+            <button class="filter-chip" data-role="numbered">🏷️ 번호 화합물 (10a, 12a…)</button>
+            <button class="filter-chip" data-role="radical">🔴 라디칼 / 중간체</button>
+            <button class="filter-chip" data-role="substrate">🟢 기질 / 생성물</button>
+            <button class="filter-chip" data-role="reagent">🔵 시약 / 촉매</button>
+            <button class="filter-chip" data-role="solvent">⚪ 용매</button>
+          </div>
+          <input
+            id="paper-card-search"
+            type="text"
+            class="paper-card-search"
+            placeholder="번호·이름 빠른 검색 (예: 10a, 12a)..."
+            autocomplete="off"
+          />
         </div>
 
         <div id="paper-cards-grid" class="paper-cards-grid"></div>

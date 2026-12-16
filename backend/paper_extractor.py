@@ -484,10 +484,15 @@ PAPER_COMPOUND_DICT: List[Dict[str, Any]] = [
 SAMPLE_PAPER_TEXT = """Title: Radical Translocation via 1,5-Hydrogen Atom Transfer of ortho-Halobenzamides: Generation and Trapping of α-Benzamidoyl Radicals
 
 Abstract:
-Radical translocation from sp2 aryl radicals to sp3 carbon centers provides a powerful strategy for remote C(sp3)–H functionalization without harsh bases. Herein, we report a practical generation of α-benzamidoyl radicals from readily available N-alkyl ortho-halobenzamide derivatives (such as 2-bromobenzamide and 2-iodobenzamide scaffolds). Treatment of ortho-halobenzamide substrates with Bu3SnH (or TTMSS) and AIBN in refluxing toluene or benzene initiates C–X homolysis to furnish an intermediate ortho-aryl radical of benzamide. Subsequent intramolecular 1,5-hydrogen atom transfer (1,5-HAT) selectively abstracts the α-C–H adjacent to the amide nitrogen, delivering the nucleophilic α-benzamidoyl radical.
+Radical translocation from sp2 aryl radicals to sp3 carbon centers provides a powerful strategy for remote C(sp3)–H functionalization without harsh bases. Herein, we report a practical generation of α-benzamidoyl radicals from readily available N-alkyl ortho-halobenzamide derivatives such as 2-bromo-N,N-dimethylbenzamide (10a) and 2-iodobenzamide (10b). Treatment of ortho-halobenzamide (10a) with Bu3SnH (or TTMSS) and AIBN in refluxing toluene or benzene initiates C–X homolysis to furnish an intermediate ortho-aryl radical of benzamide (11a). Subsequent intramolecular 1,5-hydrogen atom transfer (1,5-HAT) selectively abstracts the α-C–H adjacent to the amide nitrogen, delivering the nucleophilic α-benzamidoyl radical (11b).
 
 Mechanistic Discussion & Scope:
-Unlike nitrogen-centered benzamidyl radicals or acyl-type benzoyl radicals, the carbon-centered α-benzamidoyl radical exhibits strong nucleophilic reactivity toward electron-deficient alkenes such as acrylonitrile and methyl acrylate (Giese-type addition), or undergoes intramolecular cyclization to furnish isoindolinone and gamma-lactam derivatives. Control experiments in the presence of TEMPO or BHT completely suppressed product formation, confirming a free-radical pathway. Notably, positional isomers such as meta-halobenzamide and para-halobenzamide failed to undergo 1,5-HAT due to geometric constraints. Under photoredox conditions using 4CzIPN and DIPEA in MeCN (or DMF), analogous α-amino radicals and α-carbonyl radicals can also be generated cleanly, while competing benzylic stabilization is observed with N-benzylbenzamide substrates.
+Unlike nitrogen-centered benzamidyl radicals or acyl-type benzoyl radicals, the carbon-centered α-benzamidoyl radical (11b) exhibits strong nucleophilic reactivity toward electron-deficient alkenes such as acrylonitrile and methyl acrylate (Giese-type addition), or undergoes intramolecular cyclization to furnish isoindolinone and gamma-lactam derivatives. Control experiments in the presence of TEMPO or BHT completely suppressed product formation, confirming a free-radical pathway. Notably, positional isomers such as meta-halobenzamide and para-halobenzamide failed to undergo 1,5-HAT due to geometric constraints. Under photoredox conditions using 4CzIPN and DIPEA in MeCN (or DMF), analogous α-amino radicals and α-carbonyl radicals can also be generated cleanly, while competing benzylic stabilization is observed with N-benzylbenzamide substrates.
+
+Experimental Section (Selected Synthesized Compounds):
+2-bromo-N,N-dimethylbenzamide (10a). Prepared from 2-bromobenzoyl chloride and dimethylamine (92% yield).
+2-methylisoindolin-1-one (12a). Isolated as a white solid in 85% yield via radical cyclization of 10a.
+2-benzylisoindolin-1-one (12b). Isolated in 78% yield from N-benzyl-2-bromobenzamide (10c).
 """
 
 
@@ -541,6 +546,114 @@ def _infer_curated_role(entry: Dict[str, Any]) -> str:
     if any(k in cat for k in ("라디칼", "양이온", "음이온", "중간체")) or "radical" in name or "cation" in name or "enolate" in name:
         return "radical"
     return "substrate"
+
+
+_INVALID_LABEL_RE = re.compile(
+    r"^(?:1H|2H|13C|15N|19F|31P|2D|3D|1e|2e|1s|2s|2p|3p|3d|4f|"
+    r"\d+(?:mg|mL|ml|uL|ul|kg|hr|min|sec|eq|equiv|mol|mmol|umol|nm|mm|cm|kV|eV|Hz|MHz|GHz|bar|atm|wt|vol|M|N|K|C))$"
+)
+
+_STOP_PRECEDING_WORDS = {
+    "of", "from", "with", "to", "in", "by", "as", "and", "or", "the", "a", "an",
+    "for", "using", "via", "into", "afforded", "gave", "yielded", "furnished",
+    "provided", "produced", "generated", "formed", "delivered", "isolated",
+    "prepared", "synthesized", "synthesis", "preparation", "compound", "product",
+    "substrate", "intermediate", "derivative", "derivatives", "such",
+    "namely", "example", "examples", "including", "obtained", "converted",
+    "nucleophilic", "electrophilic", "corresponding", "desired", "target",
+    "substituted", "unsubstituted", "various", "novel", "key", "major", "minor",
+    "free", "cyclic", "acyclic", "aromatic", "aliphatic", "primary", "secondary", "tertiary",
+}
+
+
+def _is_valid_compound_label(lbl: str) -> bool:
+    s = lbl.strip()
+    if not s or len(s) > 6:
+        return False
+    if _INVALID_LABEL_RE.match(s):
+        return False
+    return bool(re.match(r"^(?:\d{1,3}[a-z]{1,2}'?|S\d{1,3}[a-z]{0,2})$", s))
+
+
+def _clean_extracted_chem_phrase(raw: str) -> str:
+    s = raw.strip(" \t\r\n.,;:()[]{}\"'")
+    if not s:
+        return ""
+    tokens = s.split()
+    kept: List[str] = []
+    for tok in reversed(tokens):
+        low = tok.lower().strip(".,;:")
+        if low in _STOP_PRECEDING_WORDS:
+            break
+        kept.append(tok)
+        if len(kept) >= 5:
+            break
+    candidate = " ".join(reversed(kept)).strip(" \t\r\n.,;:()[]{}\"'")
+    if len(candidate) < 5 or not re.search(r"[a-zA-Z]{4,}", candidate):
+        return ""
+    chem_hint = re.search(
+        r"(?:amide|one|ol|al|ane|ene|yne|ate|ite|ide|ine|acid|ester|ketone|ether|radical|"
+        r"benzene|phenyl|benzyl|benzoyl|indole|indolin|pyridine|pyrrole|furan|thiophene|"
+        r"quinoline|lactam|lactone|nitrile|silane|borane|urea|oxime|hydraz|azo|nitro|"
+        r"chloro|bromo|iodo|fluoro|halo|methyl|ethyl|propyl|butyl|methoxy|ethoxy|amino|hydroxy|"
+        r"\d+-|N-|N,N-|o-|m-|p-|ortho-|meta-|para-|alpha-|beta-|α-|β-)",
+        candidate,
+        flags=re.IGNORECASE,
+    )
+    if not chem_hint:
+        return ""
+    return candidate
+
+
+def _extract_numbered_compounds(text: str) -> List[Tuple[str, str, str]]:
+    found: List[Tuple[str, str, str]] = []
+    seen_labels: set[str] = set()
+
+    paren_re = re.compile(r"\((\d{1,3}[a-z]{1,2}'?|S\d{1,3}[a-z]{0,2})\)")
+    for m in paren_re.finditer(text):
+        label = m.group(1)
+        if not _is_valid_compound_label(label) or label in seen_labels:
+            continue
+        win_start = max(0, m.start() - 110)
+        before = text[win_start : m.start()]
+        parts = re.split(r"(?:\n|\.\s+|;\s+|:\s+|,\s+)", before)
+        chunk = parts[-1] if parts else before
+        name = _clean_extracted_chem_phrase(chunk)
+        if name:
+            seen_labels.add(label)
+            _, snip = find_context_snippet(text, re.compile(rf"\({re.escape(label)}\)"))
+            found.append((label, name, snip))
+
+    colon_re = re.compile(
+        r"(?:^|\n|\.\s+)(?:Compound\s+)?(\d{1,3}[a-z]{1,2}'?|S\d{1,3}[a-z]{0,2})\s*:\s*([^\n.;]{5,90})",
+        flags=re.IGNORECASE,
+    )
+    for m in colon_re.finditer(text):
+        label = m.group(1)
+        if not _is_valid_compound_label(label) or label in seen_labels:
+            continue
+        name = _clean_extracted_chem_phrase(m.group(2))
+        if name:
+            seen_labels.add(label)
+            _, snip = find_context_snippet(text, re.compile(rf"\b{re.escape(label)}\s*:"))
+            found.append((label, name, snip))
+
+    return found
+
+
+def _find_adjacent_label(text: str, matched_phrase: str) -> Optional[str]:
+    if not matched_phrase:
+        return None
+    pat = re.compile(
+        rf"{re.escape(matched_phrase)}s?\s*(?:\(\s*(\d{{1,3}}[a-z]{{1,2}}'?|S\d{{1,3}}[a-z]{{0,2}})\s*\)|\s+(\d{{1,3}}[a-z]{{1,2}}'?))(?![A-Za-z0-9])",
+        flags=re.IGNORECASE,
+    )
+    m = pat.search(text)
+    if m:
+        lbl = m.group(1) or m.group(2)
+        if lbl and _is_valid_compound_label(lbl):
+            return lbl
+    return None
 
 
 def _extract_iupac_candidates(text: str) -> List[str]:
@@ -601,10 +714,10 @@ async def _extract_with_ai(
     excerpt = text[:16000]
     prompt = (
         "You are an expert organic chemistry paper analyzer. Extract up to 16 key chemical structures mentioned "
-        "in the following organic chemistry paper text (focus on reactive intermediates/radicals, substrates, products, "
-        "and key reagents/catalysts; skip trivial inorganic salts unless organic). "
+        "in the following organic chemistry paper text (focus on synthesized numbered compounds like 10a, 12a, "
+        "reactive intermediates/radicals, substrates, products, and key reagents/catalysts; skip trivial inorganic salts unless organic). "
         "Return ONLY valid JSON: "
-        '{"compounds": [{"name": str, "korean_name": str, "matched_text": str, '
+        '{"compounds": [{"compound_label": str or null (e.g. "10a", "12a"), "name": str, "korean_name": str, "matched_text": str, '
         '"role": "radical"|"substrate"|"reagent"|"solvent", "smiles": str, '
         '"dummy_labels": {"1": "X" or "R"}, "explanation": str (Korean, 1-2 sentences explaining its role in THIS paper)}]}. '
         "SMILES MUST be valid RDKit SMILES. Use [CH], [CH2], [NH], [O], [c] for radical centers and [*:1], [*:2] with dummy_labels for generic X/R/Ar groups.\n\n"
@@ -684,7 +797,6 @@ async def extract_structures_from_paper(
     used_ai = False
 
     def add_card_if_new(card: ExtractedCard) -> None:
-        # Deduplicate by canonical SMILES + dummy labels signature
         dummy_sig = ",".join(f"{k}:{v}" for k, v in sorted(card.highlight_spec.dummy_labels.items()))
         dedup_key = f"{card.canonical_smiles}|{dummy_sig}"
         if dedup_key not in cards_by_key:
@@ -692,6 +804,96 @@ async def extract_structures_from_paper(
         else:
             existing = cards_by_key[dedup_key]
             existing.mentions = max(existing.mentions, card.mentions)
+            if card.compound_label and not existing.compound_label:
+                existing.compound_label = card.compound_label
+            elif card.compound_label and existing.compound_label and card.compound_label not in existing.compound_label.split(", "):
+                existing.compound_label = f"{existing.compound_label}, {card.compound_label}"
+
+    # 0. Numbered compounds in Experimental/SI/body text: e.g. "2-methylisoindolin-1-one (12a)", "2-bromo-N,N-dimethylbenzamide (10a)"
+    numbered_pairs = _extract_numbered_compounds(norm_text)
+    unresolved: List[str] = []
+
+    if numbered_pairs:
+        async def _resolve_numbered(pair: Tuple[str, str, str]) -> Tuple[str, str, str, Optional[Any]]:
+            lbl, name, snip = pair
+            res = try_curated(name, render_opts) or try_substituted_aromatic(name, render_opts)
+            if res is None:
+                low_name = name.lower()
+                for d_item in PAPER_COMPOUND_DICT:
+                    if any(a.lower() == low_name for a in d_item["aliases"]):
+                        spec = HighlightSpec(dummy_labels=dict(d_item.get("dummy_labels", {})))
+                        try:
+                            svg, meta, legend, final_spec = render_molecule_svg(d_item["smiles"], spec, render_opts)
+                            return (lbl, name, snip, {"dict_item": d_item, "svg": svg, "meta": meta, "legend": legend, "spec": final_spec})
+                        except Exception:
+                            break
+                try:
+                    res = await try_external_name_apis(name, render_opts)
+                except Exception:
+                    res = None
+            return lbl, name, snip, res
+
+        num_results = await asyncio.gather(*(_resolve_numbered(p) for p in numbered_pairs[:25]))
+        for lbl, name, snip, res in num_results:
+            matched_lower_terms.add(name.lower())
+            lbl_cnt, _ = find_context_snippet(norm_text, re.compile(rf"(?<![A-Za-z0-9]){re.escape(lbl)}(?![A-Za-z0-9])"))
+            if isinstance(res, dict) and "dict_item" in res:
+                d_item = res["dict_item"]
+                role = d_item["role"]
+                add_card_if_new(
+                    ExtractedCard(
+                        id=str(uuid.uuid4())[:8],
+                        compound_label=lbl,
+                        name=d_item["name"],
+                        korean_name=d_item.get("korean_name"),
+                        matched_text=f"{name} ({lbl})",
+                        query=d_item["aliases"][0],
+                        role=role,
+                        role_label=ROLE_LABELS[role],
+                        category=f"논문 번호 화합물 ({lbl})",
+                        source="논문 번호-구조 자동 매칭",
+                        smiles=d_item["smiles"],
+                        canonical_smiles=str(res["meta"]["canonical_smiles"]),
+                        formula=str(res["meta"]["formula"]),
+                        has_radical=bool(res["meta"]["has_radical"]),
+                        has_generic_atoms=bool(res["meta"]["has_generic_atoms"]),
+                        mentions=max(lbl_cnt, 1),
+                        context_snippet=snip,
+                        explanation=d_item["explanation"],
+                        svg=res["svg"],
+                        legend=res["legend"],
+                        highlight_spec=res["spec"],
+                    )
+                )
+            elif res is not None:
+                role = "radical" if res.has_radical or "radical" in name.lower() else "substrate"
+                add_card_if_new(
+                    ExtractedCard(
+                        id=str(uuid.uuid4())[:8],
+                        compound_label=lbl,
+                        name=res.display_name,
+                        korean_name=res.korean_name,
+                        matched_text=f"{name} ({lbl})",
+                        query=name,
+                        role=role,  # type: ignore[arg-type]
+                        role_label=ROLE_LABELS[role],
+                        category=f"논문 번호 화합물 ({lbl})",
+                        source=f"논문 번호 매칭 + {res.source}",
+                        smiles=res.smiles,
+                        canonical_smiles=res.canonical_smiles,
+                        formula=res.formula,
+                        has_radical=res.has_radical,
+                        has_generic_atoms=res.has_generic_atoms,
+                        mentions=max(lbl_cnt, 1),
+                        context_snippet=snip,
+                        explanation=res.explanation,
+                        svg=res.svg,
+                        legend=res.legend,
+                        highlight_spec=res.highlight_spec,
+                    )
+                )
+            else:
+                unresolved.append(f"{lbl}: {name}")
 
     # 1. Curated organic chemistry radicals, intermediates & Markush structures
     for entry in CURATED_ENTRIES:
@@ -715,6 +917,7 @@ async def extract_structures_from_paper(
                 add_card_if_new(
                     ExtractedCard(
                         id=str(uuid.uuid4())[:8],
+                        compound_label=_find_adjacent_label(norm_text, best_alias),
                         name=res.display_name,
                         korean_name=res.korean_name,
                         matched_text=best_alias,
@@ -758,6 +961,7 @@ async def extract_structures_from_paper(
             add_card_if_new(
                 ExtractedCard(
                     id=str(uuid.uuid4())[:8],
+                    compound_label=_find_adjacent_label(norm_text, phrase),
                     name=res.display_name,
                     korean_name=res.korean_name,
                     matched_text=phrase,
@@ -805,6 +1009,7 @@ async def extract_structures_from_paper(
                 add_card_if_new(
                     ExtractedCard(
                         id=str(uuid.uuid4())[:8],
+                        compound_label=_find_adjacent_label(cleaned_text, first_match),
                         name=item["name"],
                         korean_name=item.get("korean_name"),
                         matched_text=first_match,
@@ -833,7 +1038,6 @@ async def extract_structures_from_paper(
     iupac_candidates = [
         cand for cand in _extract_iupac_candidates(norm_text) if cand.lower() not in matched_lower_terms
     ][:20]
-    unresolved: List[str] = []
 
     if iupac_candidates:
         async def _lookup_candidate(cand: str) -> Tuple[str, Optional[Any]]:
@@ -851,6 +1055,7 @@ async def extract_structures_from_paper(
                 add_card_if_new(
                     ExtractedCard(
                         id=str(uuid.uuid4())[:8],
+                        compound_label=_find_adjacent_label(norm_text, cand),
                         name=res.display_name,
                         korean_name=res.korean_name,
                         matched_text=cand,
@@ -901,6 +1106,7 @@ async def extract_structures_from_paper(
                     add_card_if_new(
                         ExtractedCard(
                             id=str(uuid.uuid4())[:8],
+                            compound_label=item.get("compound_label") or None,
                             name=item.get("name", matched),
                             korean_name=item.get("korean_name"),
                             matched_text=matched,
@@ -927,16 +1133,17 @@ async def extract_structures_from_paper(
 
     cards = sorted(
         cards_by_key.values(),
-        key=lambda c: (ROLE_ORDER.get(c.role, 9), -c.mentions, c.name.lower()),
+        key=lambda c: (0 if c.compound_label else 1, ROLE_ORDER.get(c.role, 9), -c.mentions, c.name.lower()),
     )
 
+    num_cnt = sum(1 for c in cards if c.compound_label)
     rad_cnt = sum(1 for c in cards if c.role == "radical")
     sub_cnt = sum(1 for c in cards if c.role == "substrate")
     reag_cnt = sum(1 for c in cards if c.role == "reagent")
     solv_cnt = sum(1 for c in cards if c.role == "solvent")
     summary = (
         f"총 {len(cards)}개 구조 추출 "
-        f"(라디칼/중간체 {rad_cnt} · 기질/생성물 {sub_cnt} · 시약/촉매 {reag_cnt} · 용매 {solv_cnt})"
+        f"(번호 화합물 {num_cnt} · 라디칼/중간체 {rad_cnt} · 기질/생성물 {sub_cnt} · 시약/촉매 {reag_cnt} · 용매 {solv_cnt})"
     )
 
     return PaperExtractResponse(

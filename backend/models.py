@@ -88,6 +88,7 @@ class DeckCard(DeckCardCreate):
 
 class ExtractedCard(BaseModel):
     id: str
+    compound_label: Optional[str] = None
     name: str
     korean_name: Optional[str] = None
     matched_text: str

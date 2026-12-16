@@ -6,6 +6,7 @@ const state = {
   paperFile: null,
   paperResult: null,
   paperRoleFilter: "all",
+  paperSearchText: "",
   darkMode: localStorage.getItem("orgchem_dark") === "true",
   aiProvider: localStorage.getItem("orgchem_ai_provider") || "",
   aiApiKey: localStorage.getItem("orgchem_ai_key") || "",
@@ -58,6 +59,7 @@ const els = {
   paperTextInput: document.getElementById("paper-text-input"),
   paperOptSolvents: document.getElementById("paper-opt-solvents"),
   paperOptAi: document.getElementById("paper-opt-ai"),
+  paperCardSearch: document.getElementById("paper-card-search"),
   btnLoadSamplePaper: document.getElementById("btn-load-sample-paper"),
   btnExtractPaper: document.getElementById("btn-extract-paper"),
   btnClearPaper: document.getElementById("btn-clear-paper"),
@@ -397,6 +399,8 @@ async function runPaperExtraction() {
 
     state.paperResult = data;
     state.paperRoleFilter = "all";
+    state.paperSearchText = "";
+    if (els.paperCardSearch) els.paperCardSearch.value = "";
     els.paperCountBadge.textContent = String(data.cards.length);
     els.paperCountBadge.classList.remove("hidden");
     renderPaperResults();
@@ -505,22 +509,41 @@ function renderPaperResults() {
     btn.classList.toggle("active", btn.dataset.role === state.paperRoleFilter);
   });
 
-  const filtered =
-    state.paperRoleFilter === "all"
-      ? data.cards
-      : data.cards.filter((c) => c.role === state.paperRoleFilter);
+  let filtered = data.cards;
+  if (state.paperRoleFilter === "numbered") {
+    filtered = filtered.filter((c) => Boolean(c.compound_label));
+  } else if (state.paperRoleFilter !== "all") {
+    filtered = filtered.filter((c) => c.role === state.paperRoleFilter);
+  }
+
+  const q = (state.paperSearchText || "").trim().toLowerCase();
+  if (q) {
+    filtered = filtered.filter(
+      (c) =>
+        (c.compound_label || "").toLowerCase().includes(q) ||
+        (c.name || "").toLowerCase().includes(q) ||
+        (c.korean_name || "").toLowerCase().includes(q) ||
+        (c.matched_text || "").toLowerCase().includes(q)
+    );
+  }
 
   els.paperCardsGrid.innerHTML = "";
   if (filtered.length === 0) {
-    els.paperCardsGrid.innerHTML = `<div class="card empty-card" style="grid-column: 1 / -1;">선택한 분류에 해당하는 추출 구조가 없습니다.</div>`;
+    els.paperCardsGrid.innerHTML = `<div class="card empty-card" style="grid-column: 1 / -1;">조건에 맞는 추출 구조가 없습니다.</div>`;
   } else {
     filtered.forEach((card) => {
       const div = document.createElement("div");
       div.className = "card paper-mol-card";
+      const numBadge = card.compound_label
+        ? `<span class="compound-num-badge">${escapeHtml(card.compound_label)}</span>`
+        : "";
       div.innerHTML = `
         <div class="paper-card-top">
-          <span class="role-badge role-${card.role}">${escapeHtml(card.role_label)}</span>
-          <span class="mention-badge">${card.mentions}회 언급 · ${escapeHtml(card.formula)}</span>
+          <div class="paper-card-badges">
+            ${numBadge}
+            <span class="role-badge role-${card.role}">${escapeHtml(card.role_label)}</span>
+          </div>
+          <span class="mention-badge">${card.mentions}회 · ${escapeHtml(card.formula)}</span>
         </div>
         <div class="paper-card-svg">${card.svg}</div>
         <div>
@@ -529,7 +552,7 @@ function renderPaperResults() {
         </div>
         ${
           card.context_snippet
-            ? `<div class="paper-context-quote">"${highlightMatchInSnippet(card.context_snippet, card.matched_text)}"</div>`
+            ? `<div class="paper-context-quote">"${highlightMatchInSnippet(card.context_snippet, card.compound_label || card.matched_text)}"</div>`
             : ""
         }
         <p class="breakdown-meaning">${escapeHtml(card.explanation || "")}</p>
@@ -815,6 +838,13 @@ els.paperFilterBar.querySelectorAll(".filter-chip").forEach((btn) => {
     renderPaperResults();
   });
 });
+
+if (els.paperCardSearch) {
+  els.paperCardSearch.addEventListener("input", (e) => {
+    state.paperSearchText = e.target.value;
+    renderPaperResults();
+  });
+}
 
 els.btnSaveAllPaper.addEventListener("click", async () => {
   if (!state.paperResult?.cards?.length) return;
