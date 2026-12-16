@@ -236,6 +236,24 @@ PAPER_COMPOUND_DICT: List[Dict[str, Any]] = [
         "explanation": "질소 옆 α-위치가 벤질릭 탄소인 벤즈아마이드로 α-라디칼 생성이 매우 유리합니다.",
     },
     {
+        "name": "N,N-Dimethylbenzamide",
+        "korean_name": "N,N-다이메틸벤즈아마이드",
+        "aliases": ["N,N-dimethylbenzamide"],
+        "case_sensitive": False,
+        "role": "substrate",
+        "smiles": "CN(C)C(=O)c1ccccc1",
+        "explanation": "아마이드 질소(N)에 메틸기 2개가 치환된 대표적인 3차 벤즈아마이드 기질입니다. 질소 옆 α-메틸 C–H가 HAT/산화 반응의 표적이 됩니다.",
+    },
+    {
+        "name": "N,N-Diethylbenzamide",
+        "korean_name": "N,N-다이에틸벤즈아마이드",
+        "aliases": ["N,N-diethylbenzamide"],
+        "case_sensitive": False,
+        "role": "substrate",
+        "smiles": "CCN(CC)C(=O)c1ccccc1",
+        "explanation": "아마이드 질소에 에틸기 2개가 결합한 3차 벤즈아마이드로, 2차 α-CH2에서 1,5-HAT를 통해 안정한 α-벤즈아미도일 라디칼을 형성합니다.",
+    },
+    {
         "name": "Isoindolinone (Phthalimidine)",
         "korean_name": "아이소인돌리논",
         "aliases": ["isoindolinone", "isoindolinones", "phthalimidine"],
@@ -526,25 +544,36 @@ def _infer_curated_role(entry: Dict[str, Any]) -> str:
 
 
 def _extract_iupac_candidates(text: str) -> List[str]:
-    """Regex sweep for systematic IUPAC-like organic compound names in paper text."""
+    """Regex sweep for systematic IUPAC-like organic compound names (including N,N-, N,O-, 2,6-, etc.)."""
     suffixes = (
         "benzamide|benzamides|benzoic acid|benzaldehyde|aniline|phenol|toluene|anisole|"
         "acetophenone|styrene|benzonitrile|nitrobenzene|acetanilide|benzene|"
         "pyridine|indole|quinoline|isoquinoline|pyrrole|furan|thiophene|carbazole|"
         "oxindole|isoindolinone|phenanthridinone|lactam|lactone|ketone|ester|amide|"
         "aldehyde|amine|alcohol|bromide|chloride|iodide|fluoride|nitrile|silane|borane|"
-        "acrylate|alkene|alkyne|epoxide|cyclohexanone|cyclopentanone|radical"
+        "acrylate|alkene|alkyne|epoxide|cyclohexanone|cyclopentanone|formamide|acetamide|"
+        "urea|hydroxylamine|radical"
     )
+    locant = (
+        r"(?:[0-9]+'?|N'?|O'?|S'?|C'?|[RSEZ]|o|m|p|ortho|meta|para|"
+        r"tert|sec|iso|cis|trans|alpha|beta|gamma|delta|α|β|γ|δ)"
+    )
+    prefix_unit = rf"\(?{locant}(?:,{locant})*\)?-"
     pattern = re.compile(
-        rf"\b(?:\(?(?:[0-9]+(?:,[0-9]+)*|[NRSEZ]|o|m|p|ortho|meta|para|tert|sec|iso|cis|trans|alpha|beta|gamma|α|β|γ)\)?-)+"
-        rf"[a-zA-Z0-9,\-\(\)]{{2,35}}(?:{suffixes})\b",
+        rf"(?<![A-Za-z0-9,\-'])(?:{prefix_unit})+[a-zA-Z0-9,\-'\(\)]{{2,45}}(?:{suffixes})(?![A-Za-z0-9])",
         flags=re.IGNORECASE,
     )
     seen: Dict[str, str] = {}
     for m in pattern.finditer(text):
         raw = m.group(0).strip(".,;:()[]{}")
         # Strip plural trailing 's' for lookup (e.g., "2-bromobenzamides" -> "2-bromobenzamide")
-        cleaned = raw[:-1] if raw.lower().endswith(("amides", "radicals", "ketones", "esters", "anilines", "phenols", "styrenes", "indoles", "lactams")) else raw
+        cleaned = (
+            raw[:-1]
+            if raw.lower().endswith(
+                ("amides", "radicals", "ketones", "esters", "anilines", "phenols", "styrenes", "indoles", "lactams")
+            )
+            else raw
+        )
         key = cleaned.lower()
         if key not in seen and len(cleaned) >= 6:
             seen[key] = cleaned
@@ -800,10 +829,10 @@ async def extract_structures_from_paper(
             except Exception:
                 continue
 
-    # 4. Systematic IUPAC candidates -> parallel OPSIN/PubChem resolution (capped at 10 for responsiveness)
+    # 4. Systematic IUPAC candidates -> parallel OPSIN/PubChem resolution (capped at 20 for responsiveness)
     iupac_candidates = [
         cand for cand in _extract_iupac_candidates(norm_text) if cand.lower() not in matched_lower_terms
-    ][:10]
+    ][:20]
     unresolved: List[str] = []
 
     if iupac_candidates:

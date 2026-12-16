@@ -2093,6 +2093,28 @@ window.CHEM_DATA = {
       "explanation": "질소 옆 α-위치가 벤질릭 탄소인 벤즈아마이드로 α-라디칼 생성이 매우 유리합니다."
     },
     {
+      "name": "N,N-Dimethylbenzamide",
+      "korean_name": "N,N-다이메틸벤즈아마이드",
+      "aliases": [
+        "N,N-dimethylbenzamide"
+      ],
+      "case_sensitive": false,
+      "role": "substrate",
+      "smiles": "CN(C)C(=O)c1ccccc1",
+      "explanation": "아마이드 질소(N)에 메틸기 2개가 치환된 대표적인 3차 벤즈아마이드 기질입니다. 질소 옆 α-메틸 C–H가 HAT/산화 반응의 표적이 됩니다."
+    },
+    {
+      "name": "N,N-Diethylbenzamide",
+      "korean_name": "N,N-다이에틸벤즈아마이드",
+      "aliases": [
+        "N,N-diethylbenzamide"
+      ],
+      "case_sensitive": false,
+      "role": "substrate",
+      "smiles": "CCN(CC)C(=O)c1ccccc1",
+      "explanation": "아마이드 질소에 에틸기 2개가 결합한 3차 벤즈아마이드로, 2차 α-CH2에서 1,5-HAT를 통해 안정한 α-벤즈아미도일 라디칼을 형성합니다."
+    },
+    {
       "name": "Isoindolinone (Phthalimidine)",
       "korean_name": "아이소인돌리논",
       "aliases": [

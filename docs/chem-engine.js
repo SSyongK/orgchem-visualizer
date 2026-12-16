@@ -996,10 +996,14 @@
       "pyridine|indole|quinoline|isoquinoline|pyrrole|furan|thiophene|carbazole|" +
       "oxindole|isoindolinone|phenanthridinone|lactam|lactone|ketone|ester|amide|" +
       "aldehyde|amine|alcohol|bromide|chloride|iodide|fluoride|nitrile|silane|borane|" +
-      "acrylate|alkene|alkyne|epoxide|cyclohexanone|cyclopentanone|radical";
+      "acrylate|alkene|alkyne|epoxide|cyclohexanone|cyclopentanone|formamide|acetamide|" +
+      "urea|hydroxylamine|radical";
+    const locant =
+      "(?:[0-9]+'?|N'?|O'?|S'?|C'?|[RSEZ]|o|m|p|ortho|meta|para|" +
+      "tert|sec|iso|cis|trans|alpha|beta|gamma|delta|α|β|γ|δ)";
+    const prefixUnit = `\\(?${locant}(?:,${locant})*\\)?-`;
     const re = new RegExp(
-      `\\b(?:\\(?(?:[0-9]+(?:,[0-9]+)*|[NRSEZ]|o|m|p|ortho|meta|para|tert|sec|iso|cis|trans|alpha|beta|gamma|α|β|γ)\\)?-)+` +
-        `[a-zA-Z0-9,\\-\\(\\)]{2,35}(?:${suffixes})\\b`,
+      `(?<![A-Za-z0-9,\\-'])(?:${prefixUnit})+[a-zA-Z0-9,\\-'\\(\\)]{2,45}(?:${suffixes})(?![A-Za-z0-9])`,
       "gi"
     );
     const seen = new Map();
@@ -1209,10 +1213,10 @@
       }
     }
 
-    // 4. Systematic IUPAC candidates via OPSIN/PubChem (max 8 concurrent)
+    // 4. Systematic IUPAC candidates via OPSIN/PubChem (max 20 concurrent)
     const iupacCandidates = extractIupacCandidates(normText)
       .filter((c) => !matchedLower.has(c.toLowerCase()))
-      .slice(0, 8);
+      .slice(0, 20);
     const unresolved = [];
 
     if (iupacCandidates.length > 0) {
