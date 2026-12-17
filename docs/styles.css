@@ -176,6 +176,82 @@ body {
 
 .search-input-wrap {
   flex: 1 1 320px;
+  position: relative;
+}
+
+.autocomplete-list {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 50;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14);
+  overflow: hidden;
+  max-height: 310px;
+  overflow-y: auto;
+}
+
+.autocomplete-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.6rem 0.9rem;
+  cursor: pointer;
+  font-size: 0.9rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.autocomplete-item:last-child {
+  border-bottom: none;
+}
+
+.autocomplete-item:hover,
+.autocomplete-item.active {
+  background: var(--surface-alt);
+}
+
+.ac-label {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ac-tag {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.12rem 0.48rem;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.ac-pubchem {
+  background: rgba(16, 185, 129, 0.14);
+  color: #059669;
+}
+body.dark .ac-pubchem { color: #34d399; }
+
+.ac-local {
+  background: rgba(239, 68, 68, 0.14);
+  color: #dc2626;
+}
+body.dark .ac-local { color: #f87171; }
+
+.badge-tag.pubchem-link {
+  text-decoration: none;
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.35);
+  color: #047857;
+}
+.badge-tag.pubchem-link:hover {
+  background: rgba(16, 185, 129, 0.24);
+}
+body.dark .badge-tag.pubchem-link {
+  color: #34d399;
 }
 
 #query-input {

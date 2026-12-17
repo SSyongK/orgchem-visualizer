@@ -17,6 +17,7 @@ const state = {
 
 const els = {
   queryInput: document.getElementById("query-input"),
+  autocompleteList: document.getElementById("autocomplete-list"),
   inputMode: document.getElementById("input-mode"),
   searchForm: document.getElementById("search-form"),
   presetsList: document.getElementById("presets-list"),
@@ -72,6 +73,7 @@ const els = {
   btnClearPaper: document.getElementById("btn-clear-paper"),
   paperError: document.getElementById("paper-error"),
   paperLoading: document.getElementById("paper-loading"),
+  paperLoadingText: document.getElementById("paper-loading-text"),
   paperResults: document.getElementById("paper-results"),
   paperResultFilename: document.getElementById("paper-result-filename"),
   paperResultSummary: document.getElementById("paper-result-summary"),
@@ -250,6 +252,27 @@ function renderResult(data) {
     el.textContent = b.text;
     els.metaBadges.appendChild(el);
   });
+  if (data.pubchem_cid && data.pubchem_url) {
+    const link = document.createElement("a");
+    link.className = "badge-tag pubchem-link";
+    link.href = data.pubchem_url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = `PubChem CID ${data.pubchem_cid} ↗`;
+    els.metaBadges.appendChild(link);
+  }
+  if (typeof data.xlogp === "number") {
+    const el = document.createElement("span");
+    el.className = "badge-tag";
+    el.textContent = `XLogP ${data.xlogp}`;
+    els.metaBadges.appendChild(el);
+  }
+  if (typeof data.tpsa === "number") {
+    const el = document.createElement("span");
+    el.className = "badge-tag";
+    el.textContent = `TPSA ${data.tpsa} Å²`;
+    els.metaBadges.appendChild(el);
+  }
 
   els.svgStage.innerHTML = data.svg;
   renderLegend(data.legend);
@@ -369,6 +392,9 @@ async function runPaperExtraction() {
       showToast("AI 옵션을 쓰려면 우측 상단 [⚙️ AI 설정]에서 Gemini/OpenAI 키를 입력해 주세요.");
     }
 
+    if (els.paperLoadingText) {
+      els.paperLoadingText.textContent = "논문 텍스트를 분석하고 화합물을 추출하는 중...";
+    }
     const data = await Engine.extractStructuresFromPaper({
       text,
       filename,
@@ -381,6 +407,9 @@ async function runPaperExtraction() {
       visionPages: els.paperVisionPages?.value || "1-4",
       aiProvider: state.aiProvider,
       aiApiKey: state.aiApiKey,
+      onProgress: (msg) => {
+        if (els.paperLoadingText) els.paperLoadingText.textContent = msg;
+      },
     });
 
     state.paperResult = data;
@@ -527,12 +556,21 @@ function renderPaperResults() {
         }
         <p class="breakdown-meaning">${escapeHtml(card.explanation || "")}</p>
         <div class="paper-card-footer">
-          <span class="btn btn-sm btn-ghost">상세 구조 보기 →</span>
+          <div style="display:flex; gap:0.35rem; align-items:center;">
+            <span class="btn btn-sm btn-ghost">상세 보기 →</span>
+            ${
+              card.pubchem_url
+                ? `<a href="${escapeHtml(card.pubchem_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-ghost btn-pubchem-ext" title="PubChem 페이지 열기">PubChem ↗</a>`
+                : ""
+            }
+          </div>
           <button type="button" class="btn btn-sm btn-accent btn-card-save">＋ 단어장</button>
         </div>
       `;
 
       div.addEventListener("click", () => openPaperCardInVisualizer(card));
+      const extLink = div.querySelector(".btn-pubchem-ext");
+      if (extLink) extLink.addEventListener("click", (e) => e.stopPropagation());
       div.querySelector(".btn-card-save").addEventListener("click", (e) => {
         e.stopPropagation();
         savePaperCardToDeck(card);
@@ -666,7 +704,93 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
 
 els.searchForm.addEventListener("submit", (e) => {
   e.preventDefault();
+  hideAutocomplete();
   searchCompound(els.queryInput.value, els.inputMode.value);
+});
+
+// ==================== REALTIME PUBCHEM + LOCAL AUTOCOMPLETE ====================
+let acTimer = null;
+let acItems = [];
+let acIndex = -1;
+
+function hideAutocomplete() {
+  els.autocompleteList?.classList.add("hidden");
+  acItems = [];
+  acIndex = -1;
+}
+
+function renderAutocomplete(items) {
+  if (!els.autocompleteList) return;
+  acItems = items;
+  acIndex = -1;
+  if (!items || items.length === 0) {
+    els.autocompleteList.classList.add("hidden");
+    return;
+  }
+  els.autocompleteList.innerHTML = "";
+  items.forEach((item, idx) => {
+    const div = document.createElement("div");
+    div.className = "autocomplete-item";
+    div.setAttribute("role", "option");
+    div.dataset.index = String(idx);
+    div.innerHTML = `
+      <span class="ac-label">${escapeHtml(item.label)}</span>
+      <span class="ac-tag ac-${item.kind}">${escapeHtml(item.tag)}</span>
+    `;
+    div.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      els.queryInput.value = item.query;
+      hideAutocomplete();
+      searchCompound(item.query, "auto");
+    });
+    els.autocompleteList.appendChild(div);
+  });
+  els.autocompleteList.classList.remove("hidden");
+}
+
+els.queryInput.addEventListener("input", () => {
+  const val = els.queryInput.value.trim();
+  clearTimeout(acTimer);
+  if (val.length < 2 || els.inputMode.value === "smiles") {
+    hideAutocomplete();
+    return;
+  }
+  acTimer = setTimeout(async () => {
+    const items = await Engine.autocompleteCompounds(val);
+    if (els.queryInput.value.trim() === val) {
+      renderAutocomplete(items);
+    }
+  }, 240);
+});
+
+els.queryInput.addEventListener("keydown", (e) => {
+  if (!acItems.length || els.autocompleteList?.classList.contains("hidden")) return;
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    acIndex = (acIndex + 1) % acItems.length;
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    acIndex = (acIndex - 1 + acItems.length) % acItems.length;
+  } else if (e.key === "Enter" && acIndex >= 0) {
+    e.preventDefault();
+    const chosen = acItems[acIndex];
+    els.queryInput.value = chosen.query;
+    hideAutocomplete();
+    searchCompound(chosen.query, "auto");
+    return;
+  } else if (e.key === "Escape") {
+    hideAutocomplete();
+    return;
+  } else {
+    return;
+  }
+  els.autocompleteList.querySelectorAll(".autocomplete-item").forEach((el, i) => {
+    el.classList.toggle("active", i === acIndex);
+  });
+});
+
+els.queryInput.addEventListener("blur", () => {
+  setTimeout(hideAutocomplete, 150);
 });
 
 [els.optLabels, els.optHighlights, els.optExplicitH, els.optIndices].forEach((cb) => {

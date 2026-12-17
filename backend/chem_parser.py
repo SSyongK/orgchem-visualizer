@@ -72,6 +72,27 @@ def looks_like_smiles(text: str) -> bool:
     return mol is not None
 
 
+def is_generative_exception(query: str) -> bool:
+    """Return True if the query is a radical/intermediate/Markush generic term that must be generated rather than looked up in PubChem."""
+    norm = normalize_query(query).lower()
+    if re.search(
+        r"\b(radical|radicals|cation|carbocation|anion|carbanion|enolate|carbene|nitrene|benzyne|aryne)\b|라디칼|양이온|음이온|에놀레이트",
+        norm,
+    ):
+        return True
+    if re.search(
+        r"\b(halo|halogen|halogeno|alkyl|aryl|alkoxy|acyl|haloketone|haloester|haloamide|halobenzamide|halobenzene|halophenol|haloaniline)\b|(?<=-)(halo|alkyl|aryl|alkoxy|acyl)",
+        norm,
+    ):
+        return True
+    if re.search(
+        r"^(alpha|beta|gamma)[\s,\-]+(amino|carbonyl|keto|alkoxy|hydroxy|halo|benzamidoyl|amidoyl|unsaturated)",
+        norm,
+    ):
+        return True
+    return False
+
+
 def _build_response(
     *,
     query: str,
@@ -86,6 +107,10 @@ def _build_response(
     mechanism_tip: Optional[str],
     related_raw: List[Dict[str, Any]],
     options: RenderOptions,
+    pubchem_cid: Optional[int] = None,
+    iupac_name: Optional[str] = None,
+    xlogp: Optional[float] = None,
+    tpsa: Optional[float] = None,
 ) -> MoleculeResponse:
     svg, meta, legend, final_spec = render_molecule_svg(smiles, highlight_spec, options)
 
@@ -120,6 +145,11 @@ def _build_response(
         canonical_smiles=str(meta["canonical_smiles"]),
         formula=str(meta["formula"]),
         molecular_weight=meta["molecular_weight"],  # type: ignore[arg-type]
+        pubchem_cid=pubchem_cid,
+        pubchem_url=f"https://pubchem.ncbi.nlm.nih.gov/compound/{pubchem_cid}" if pubchem_cid else None,
+        iupac_name=iupac_name,
+        xlogp=xlogp,
+        tpsa=tpsa,
         has_generic_atoms=bool(meta["has_generic_atoms"]),
         has_radical=bool(meta["has_radical"]),
         radical_count=int(meta["radical_count"]),  # type: ignore[arg-type]
@@ -385,7 +415,7 @@ async def _fetch_opsin(name: str) -> Optional[Dict[str, Any]]:
 async def _fetch_pubchem(name: str) -> Optional[Dict[str, Any]]:
     url = (
         f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/{quote(name)}"
-        "/property/CanonicalSMILES,ConnectivitySMILES,IUPACName/JSON"
+        "/property/IsomericSMILES,CanonicalSMILES,ConnectivitySMILES,IUPACName,XLogP,TPSA/JSON"
     )
     try:
         async with httpx.AsyncClient(timeout=8.0) as client:
@@ -395,9 +425,20 @@ async def _fetch_pubchem(name: str) -> Optional[Dict[str, Any]]:
                 props = data.get("PropertyTable", {}).get("Properties", [])
                 if props:
                     p = props[0]
-                    smi = p.get("CanonicalSMILES") or p.get("ConnectivitySMILES")
+                    smi = (
+                        p.get("IsomericSMILES")
+                        or p.get("SMILES")
+                        or p.get("CanonicalSMILES")
+                        or p.get("ConnectivitySMILES")
+                    )
                     if smi:
-                        return {"smiles": smi, "iupac": p.get("IUPACName")}
+                        return {
+                            "cid": p.get("CID"),
+                            "smiles": smi,
+                            "iupac": p.get("IUPACName"),
+                            "xlogp": p.get("XLogP"),
+                            "tpsa": p.get("TPSA"),
+                        }
     except Exception:
         return None
     return None
@@ -484,7 +525,41 @@ async def try_external_name_apis(query: str, options: RenderOptions) -> Optional
                 options=options,
             )
 
-    # Standard OPSIN lookup
+    # 1. PubChem-First lookup for standard real compounds (unless generative radical/Markush exception)
+    pubchem_data = await _fetch_pubchem(eng_query)
+    if pubchem_data and pubchem_data.get("smiles"):
+        smi = pubchem_data["smiles"]
+        cid = pubchem_data.get("cid")
+        iupac = pubchem_data.get("iupac")
+        breakdown = [
+            BreakdownItem(
+                part=f"PubChem CID {cid}" if cid else eng_query,
+                meaning="PubChem 공식 데이터베이스에서 입체화학 포함 실제 화합물 구조를 조회했습니다.",
+                role="scaffold",
+            )
+        ]
+        if iupac:
+            breakdown.append(BreakdownItem(part="공식 IUPAC 명칭", meaning=iupac, role="info"))
+        return _build_response(
+            query=query,
+            display_name=eng_query,
+            korean_name=query if eng_query != norm else None,
+            category="PubChem 등록 화합물",
+            source=f"PubChem API (CID {cid})" if cid else "PubChem API",
+            smiles=smi,
+            highlight_spec=HighlightSpec(),
+            breakdown=breakdown,
+            explanation=f"PubChem 공식 데이터베이스(CID {cid})에서 '{eng_query}'의 실제 구조를 불러와 RDKit으로 시각화했습니다." if cid else f"PubChem에서 '{eng_query}' 구조를 조회했습니다.",
+            mechanism_tip=None,
+            related_raw=[],
+            options=options,
+            pubchem_cid=cid,
+            iupac_name=iupac,
+            xlogp=pubchem_data.get("xlogp"),
+            tpsa=pubchem_data.get("tpsa"),
+        )
+
+    # 2. Fallback to OPSIN IUPAC parser
     opsin_data = await _fetch_opsin(eng_query)
     if opsin_data and opsin_data.get("smiles"):
         smi = opsin_data["smiles"]
@@ -507,41 +582,6 @@ async def try_external_name_apis(query: str, options: RenderOptions) -> Optional
             highlight_spec=spec,
             breakdown=breakdown,
             explanation=explanation,
-            mechanism_tip=None,
-            related_raw=[],
-            options=options,
-        )
-
-    # Fallback to PubChem REST API
-    pubchem_data = await _fetch_pubchem(eng_query)
-    if pubchem_data and pubchem_data.get("smiles"):
-        smi = pubchem_data["smiles"]
-        iupac = pubchem_data.get("iupac")
-        breakdown = [
-            BreakdownItem(
-                part=eng_query,
-                meaning="PubChem 화합물 데이터베이스에서 일치하는 구조를 찾았습니다.",
-                role="scaffold",
-            )
-        ]
-        if iupac:
-            breakdown.append(
-                BreakdownItem(
-                    part="IUPAC 명칭",
-                    meaning=iupac,
-                    role="info",
-                )
-            )
-        return _build_response(
-            query=query,
-            display_name=eng_query,
-            korean_name=query if eng_query != norm else None,
-            category="유기화합물 (PubChem)",
-            source="PubChem 데이터베이스",
-            smiles=smi,
-            highlight_spec=HighlightSpec(),
-            breakdown=breakdown,
-            explanation=f"PubChem에서 '{eng_query}' 구조를 조회하여 RDKit으로 렌더링했습니다.",
             mechanism_tip=None,
             related_raw=[],
             options=options,
@@ -699,25 +739,45 @@ async def resolve_compound(
             options=opts,
         )
 
-    # 1. Curated organic chemistry library (radicals, 1,5-HAT, intermediates, Markush)
-    res = try_curated(cleaned, opts)
-    if res is not None:
-        return res
+    # Routing: Radical / intermediate / Markush generic -> Generative engine first!
+    # Standard real compounds -> PubChem API first, then local rule/dict fallbacks!
+    if is_generative_exception(cleaned):
+        res = try_curated(cleaned, opts)
+        if res is not None:
+            return res
+        res = try_substituted_aromatic(cleaned, opts)
+        if res is not None:
+            return res
+        res = await try_external_name_apis(cleaned, opts)
+        if res is not None:
+            return res
+        res = await try_ai_fallback(cleaned, opts, provider=ai_provider, api_key=ai_api_key)
+        if res is not None:
+            return res
+    else:
+        # 1. PubChem-First (and OPSIN) for real compounds
+        res = await try_external_name_apis(cleaned, opts)
+        if res is not None:
+            # Enrich with positional breakdown/isomers if it's a disubstituted aromatic (e.g. meta-nitrobenzoic acid)
+            arom_extra = try_substituted_aromatic(cleaned, opts)
+            if arom_extra is not None:
+                res.breakdown = arom_extra.breakdown + res.breakdown
+                res.related = arom_extra.related
+                res.mechanism_tip = arom_extra.mechanism_tip
+            return res
 
-    # 2. Rule-based substituted aromatic parser (ortho/meta/para + halo/alkyl/etc. + scaffold)
-    res = try_substituted_aromatic(cleaned, opts)
-    if res is not None:
-        return res
+        # 2. Local curated & aromatic rules fallback (offline safety net)
+        res = try_curated(cleaned, opts)
+        if res is not None:
+            return res
+        res = try_substituted_aromatic(cleaned, opts)
+        if res is not None:
+            return res
 
-    # 3. External OPSIN & PubChem APIs (with smart generic halo -> X substitution)
-    res = await try_external_name_apis(cleaned, opts)
-    if res is not None:
-        return res
-
-    # 4. Optional AI fallback (if API key configured)
-    res = await try_ai_fallback(cleaned, opts, provider=ai_provider, api_key=ai_api_key)
-    if res is not None:
-        return res
+        # 3. Optional AI fallback
+        res = await try_ai_fallback(cleaned, opts, provider=ai_provider, api_key=ai_api_key)
+        if res is not None:
+            return res
 
     raise LookupError(
         f"'{cleaned}' 구조를 자동으로 찾지 못했습니다. "

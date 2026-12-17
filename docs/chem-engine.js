@@ -413,6 +413,28 @@
     return res.svg;
   }
 
+  function isGenerativeException(query) {
+    const norm = normalizeQuery(query).toLowerCase();
+    if (
+      /\b(radical|radicals|cation|carbocation|anion|carbanion|enolate|carbene|nitrene|benzyne|aryne)\b|라디칼|양이온|음이온|에놀레이트/i.test(
+        norm
+      )
+    ) {
+      return true;
+    }
+    if (
+      /\b(halo|halogen|halogeno|alkyl|aryl|alkoxy|acyl|haloketone|haloester|haloamide|halobenzamide|halobenzene|halophenol|haloaniline)\b|(?<=-)(halo|alkyl|aryl|alkoxy|acyl)/i.test(
+        norm
+      )
+    ) {
+      return true;
+    }
+    if (/^(alpha|beta|gamma)[\s,\-]+(amino|carbonyl|keto|alkoxy|hydroxy|halo|benzamidoyl|amidoyl|unsaturated)/i.test(norm)) {
+      return true;
+    }
+    return false;
+  }
+
   function buildResponse({
     query,
     display_name,
@@ -426,6 +448,10 @@
     mechanism_tip,
     related_raw,
     options,
+    pubchem_cid = null,
+    iupac_name = null,
+    xlogp = null,
+    tpsa = null,
   }) {
     const rendered = renderMoleculeSvg(smiles, highlight_spec, options);
     const related = [];
@@ -452,6 +478,11 @@
       source,
       smiles,
       ...rendered.meta,
+      pubchem_cid: pubchem_cid || null,
+      pubchem_url: pubchem_cid ? `https://pubchem.ncbi.nlm.nih.gov/compound/${pubchem_cid}` : null,
+      iupac_name: iupac_name || null,
+      xlogp: typeof xlogp === "number" ? xlogp : null,
+      tpsa: typeof tpsa === "number" ? tpsa : null,
       svg: rendered.svg,
       legend: rendered.legend,
       breakdown: breakdown || [],
@@ -689,23 +720,115 @@
     return null;
   }
 
+  const pubchemCache = new Map();
+
   async function fetchPubchem(name) {
+    const key = String(name || "").trim().toLowerCase();
+    if (!key) return null;
+    if (pubchemCache.has(key)) return pubchemCache.get(key);
     try {
-      const url = `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/${encodeURIComponent(name)}/property/CanonicalSMILES,ConnectivitySMILES,IUPACName/JSON`;
+      const url = `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/${encodeURIComponent(
+        name.trim()
+      )}/property/IsomericSMILES,CanonicalSMILES,ConnectivitySMILES,IUPACName,XLogP,TPSA/JSON`;
       const resp = await fetchWithTimeout(url, 7000);
       if (resp.ok) {
         const data = await resp.json();
         const props = data?.PropertyTable?.Properties;
         if (props && props.length > 0) {
           const p = props[0];
-          const smi = p.CanonicalSMILES || p.ConnectivitySMILES;
-          if (smi) return { smiles: smi, iupac: p.IUPACName };
+          const smi = p.IsomericSMILES || p.SMILES || p.CanonicalSMILES || p.ConnectivitySMILES;
+          if (smi) {
+            const hit = {
+              cid: p.CID || null,
+              smiles: smi,
+              iupac: p.IUPACName || null,
+              xlogp: typeof p.XLogP === "number" ? p.XLogP : null,
+              tpsa: typeof p.TPSA === "number" ? p.TPSA : null,
+            };
+            pubchemCache.set(key, hit);
+            return hit;
+          }
         }
       }
     } catch {
       return null;
     }
+    pubchemCache.set(key, null);
     return null;
+  }
+
+  async function autocompleteCompounds(prefix) {
+    const raw = String(prefix || "").trim();
+    if (raw.length < 2) return [];
+    const low = normalizeQuery(raw).toLowerCase();
+
+    // 1. Local generative/radical suggestions
+    const localHits = [];
+    const seen = new Set();
+    for (const e of DATA.CURATED_ENTRIES) {
+      const match =
+        e.display_name.toLowerCase().includes(low) ||
+        (e.korean_name && e.korean_name.toLowerCase().includes(low)) ||
+        e.aliases.some((a) => normalizeQuery(a).toLowerCase().includes(low));
+      if (match && !seen.has(e.aliases[0].toLowerCase())) {
+        seen.add(e.aliases[0].toLowerCase());
+        localHits.push({
+          label: e.display_name,
+          query: e.aliases[0],
+          tag: "생성(라디칼/일반화)",
+          kind: "local",
+        });
+        if (localHits.length >= 3) break;
+      }
+    }
+
+    // 2. PubChem Autocomplete API (official, free, CORS-enabled)
+    const pubchemHits = [];
+    const engPrefix = DATA.KOREAN_ALIASES[raw] || raw;
+    if (/^[a-zA-Z0-9,\-\s'()]+$/.test(engPrefix)) {
+      try {
+        const url = `https://pubchem.ncbi.nlm.nih.gov/rest/autocomplete/compound/${encodeURIComponent(
+          engPrefix
+        )}/json?limit=6`;
+        const resp = await fetchWithTimeout(url, 3500);
+        if (resp.ok) {
+          const data = await resp.json();
+          const terms = data?.dictionary_terms?.compound || [];
+          for (const t of terms) {
+            const k = t.toLowerCase();
+            if (!seen.has(k)) {
+              seen.add(k);
+              pubchemHits.push({
+                label: t,
+                query: t,
+                tag: "PubChem",
+                kind: "pubchem",
+              });
+            }
+          }
+        }
+      } catch {
+        // ignore network hiccup
+      }
+    }
+
+    return [...localHits, ...pubchemHits].slice(0, 8);
+  }
+
+  async function runBatched(items, batchSize, delayMs, worker, onProgress) {
+    const results = [];
+    for (let i = 0; i < items.length; i += batchSize) {
+      const slice = items.slice(i, i + batchSize);
+      const batchRes = await Promise.all(slice.map((item) => worker(item)));
+      results.push(...batchRes);
+      if (typeof onProgress === "function") {
+        onProgress(Math.min(i + slice.length, items.length), items.length);
+      }
+      if (i + batchSize < items.length && delayMs > 0) {
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+    }
+    return results;
   }
 
   async function tryExternalApis(query, options) {
@@ -738,26 +861,37 @@
       }
     }
 
-    // Try PubChem first in browser (full CORS support & fast), then OPSIN fallback
+    // Try PubChem first in browser (full CORS support, stereochemistry, CID, XLogP, TPSA)
     const pubchem = await fetchPubchem(engQuery);
     if (pubchem?.smiles) {
+      const cid = pubchem.cid;
       const breakdown = [
-        { part: engQuery, meaning: "PubChem 화합물 데이터베이스에서 일치하는 구조를 찾았습니다.", role: "scaffold" },
+        {
+          part: cid ? `PubChem CID ${cid}` : engQuery,
+          meaning: "PubChem 공식 데이터베이스에서 입체화학이 포함된 실제 화합물 구조를 조회했습니다.",
+          role: "scaffold",
+        },
       ];
-      if (pubchem.iupac) breakdown.push({ part: "IUPAC 명칭", meaning: pubchem.iupac, role: "info" });
+      if (pubchem.iupac) breakdown.push({ part: "공식 IUPAC 명칭", meaning: pubchem.iupac, role: "info" });
       return buildResponse({
         query,
         display_name: engQuery,
         korean_name: engQuery !== norm ? query : null,
-        category: "유기화합물 (PubChem)",
-        source: "PubChem 데이터베이스",
+        category: "PubChem 등록 화합물",
+        source: cid ? `PubChem API (CID ${cid})` : "PubChem API",
         smiles: pubchem.smiles,
         highlight_spec: {},
         breakdown,
-        explanation: `PubChem에서 '${engQuery}' 구조를 조회하여 RDKit.js로 렌더링했습니다.`,
+        explanation: cid
+          ? `PubChem 공식 데이터베이스(CID ${cid})에서 '${engQuery}'의 실제 구조를 불러와 RDKit.js로 렌더링했습니다.`
+          : `PubChem에서 '${engQuery}' 구조를 조회하여 RDKit.js로 렌더링했습니다.`,
         mechanism_tip: null,
         related_raw: [],
         options,
+        pubchem_cid: cid,
+        iupac_name: pubchem.iupac,
+        xlogp: pubchem.xlogp,
+        tpsa: pubchem.tpsa,
       });
     }
 
@@ -936,41 +1070,82 @@
       });
     }
 
-    const curated = tryCurated(cleaned, options);
-    if (curated) return curated;
+    // Routing strategy:
+    // A) Radical / reaction intermediate / generic Markush (halo, alkyl, alpha-...) -> Generative engine first!
+    // B) All standard real compounds (reagents, substrates, products, CAS, IUPAC) -> PubChem API first, then local fallback!
+    if (isGenerativeException(cleaned)) {
+      const curated = tryCurated(cleaned, options);
+      if (curated) return curated;
 
-    const aromatic = trySubstitutedAromatic(cleaned, options);
-    if (aromatic) return aromatic;
+      const aromatic = trySubstitutedAromatic(cleaned, options);
+      if (aromatic) return aromatic;
 
-    // Also check PAPER_COMPOUND_DICT exact alias match (so clicking paper cards works cleanly!)
-    const normLow = normalizeQuery(cleaned).toLowerCase();
-    for (const item of DATA.PAPER_COMPOUND_DICT) {
-      if (item.aliases.some((a) => normalizeQuery(a).toLowerCase() === normLow) || item.name.toLowerCase() === normLow) {
-        return buildResponse({
-          query: cleaned,
-          display_name: item.name,
-          korean_name: item.korean_name || null,
-          category: DATA.ROLE_LABELS[item.role] || "유기화합물",
-          source: "내장 유기화학 시약/골격 사전",
-          smiles: item.smiles,
-          highlight_spec: { dummy_labels: item.dummy_labels || {} },
-          breakdown: [{ part: item.name, meaning: item.explanation, role: item.role === "reagent" ? "substituent" : "scaffold" }],
-          explanation: item.explanation,
-          mechanism_tip: null,
-          related_raw: [],
-          options,
-        });
+      const external = await tryExternalApis(cleaned, options);
+      if (external) return external;
+
+      const aiRes = await tryAiFallback(cleaned, options, aiProvider, aiApiKey);
+      if (aiRes) return aiRes;
+    } else {
+      // 1. PubChem-First (exact real compound with CID, IsomericSMILES, IUPAC, XLogP, TPSA)
+      const external = await tryExternalApis(cleaned, options);
+      if (external) {
+        // Enrich with local positional explanation & isomers if it is a disubstituted aromatic (e.g. meta-nitrobenzoic acid, 2-bromobenzamide)
+        const aromExtra = trySubstitutedAromatic(cleaned, options);
+        if (aromExtra) {
+          external.breakdown = [...aromExtra.breakdown, ...external.breakdown];
+          external.related = aromExtra.related;
+          external.mechanism_tip = aromExtra.mechanism_tip;
+          if (!external.korean_name && aromExtra.korean_name) {
+            external.korean_name = aromExtra.korean_name;
+          }
+        }
+        // Enrich with Korean explanation from reagent dictionary if available
+        const normLow = normalizeQuery(cleaned).toLowerCase();
+        const dictHit = DATA.PAPER_COMPOUND_DICT.find(
+          (it) =>
+            it.aliases.some((a) => normalizeQuery(a).toLowerCase() === normLow) ||
+            it.name.toLowerCase() === normLow
+        );
+        if (dictHit) {
+          if (!external.korean_name && dictHit.korean_name) external.korean_name = dictHit.korean_name;
+          external.explanation = `${dictHit.explanation} (${external.source})`;
+        }
+        return external;
       }
+
+      // 2. Offline/fallback: curated -> aromatic rules -> local paper dictionary -> AI
+      const curated = tryCurated(cleaned, options);
+      if (curated) return curated;
+
+      const aromatic = trySubstitutedAromatic(cleaned, options);
+      if (aromatic) return aromatic;
+
+      const normLow = normalizeQuery(cleaned).toLowerCase();
+      for (const item of DATA.PAPER_COMPOUND_DICT) {
+        if (item.aliases.some((a) => normalizeQuery(a).toLowerCase() === normLow) || item.name.toLowerCase() === normLow) {
+          return buildResponse({
+            query: cleaned,
+            display_name: item.name,
+            korean_name: item.korean_name || null,
+            category: DATA.ROLE_LABELS[item.role] || "유기화합물",
+            source: "내장 유기화학 시약/골격 사전",
+            smiles: item.smiles,
+            highlight_spec: { dummy_labels: item.dummy_labels || {} },
+            breakdown: [{ part: item.name, meaning: item.explanation, role: item.role === "reagent" ? "substituent" : "scaffold" }],
+            explanation: item.explanation,
+            mechanism_tip: null,
+            related_raw: [],
+            options,
+          });
+        }
+      }
+
+      const aiRes = await tryAiFallback(cleaned, options, aiProvider, aiApiKey);
+      if (aiRes) return aiRes;
     }
 
-    const external = await tryExternalApis(cleaned, options);
-    if (external) return external;
-
-    const aiRes = await tryAiFallback(cleaned, options, aiProvider, aiApiKey);
-    if (aiRes) return aiRes;
-
     throw new Error(
-      `'${cleaned}' 구조를 자동으로 찾지 못했습니다. 철자를 확인하거나(예: ortho-halobenzamide, alpha-benzamidoyl radical, 2-bromobenzamide), 우측 상단 [AI 설정]에 Gemini/OpenAI API 키를 입력해 보세요.`
+      `'${cleaned}' 구조를 PubChem과 로컬 엔진에서 찾지 못했습니다. 철자를 확인하거나(자동완성 참고), 우측 상단 [AI 설정]에 Gemini/OpenAI API 키를 입력해 보세요.`
     );
   }
 
@@ -1226,6 +1401,7 @@
     visionPages = "1-4",
     aiProvider = "",
     aiApiKey = "",
+    onProgress = null,
   }) {
     await initRDKit();
     const cleanedText = cleanPaperText(text);
@@ -1272,13 +1448,31 @@
 
     const unresolved = [];
 
-    // 0. Numbered compounds in Experimental/SI/body text: e.g. "2-methylisoindolin-1-one (12a)", "2-bromo-N,N-dimethylbenzamide (10a)"
+    // 0. Numbered compounds in Experimental/SI/body text: PubChem-first for real compounds, generative engine for radical/Markush exceptions!
     const numberedPairs = extractNumberedCompounds(normText).slice(0, 25);
     if (numberedPairs.length > 0) {
-      const numResolved = await Promise.all(
-        numberedPairs.map(async (pair) => {
+      if (typeof onProgress === "function") {
+        onProgress(`번호 화합물 (${numberedPairs.length}개) PubChem / 구조 엔진 조회 중...`);
+      }
+      const numResolved = await runBatched(
+        numberedPairs,
+        4,
+        220,
+        async (pair) => {
           const { label, name, snippet } = pair;
-          let res = tryCurated(name, renderOpts) || trySubstitutedAromatic(name, renderOpts);
+          let res = null;
+          if (isGenerativeException(name)) {
+            res = tryCurated(name, renderOpts) || trySubstitutedAromatic(name, renderOpts);
+          } else {
+            try {
+              res = await tryExternalApis(name, renderOpts);
+            } catch {
+              res = null;
+            }
+            if (!res) {
+              res = tryCurated(name, renderOpts) || trySubstitutedAromatic(name, renderOpts);
+            }
+          }
           if (!res) {
             const low = name.toLowerCase();
             const dItem = DATA.PAPER_COMPOUND_DICT.find((it) =>
@@ -1296,14 +1490,14 @@
                 // fall through
               }
             }
-            try {
-              res = await tryExternalApis(name, renderOpts);
-            } catch {
-              res = null;
-            }
           }
           return { label, name, snippet, res };
-        })
+        },
+        (done, total) => {
+          if (typeof onProgress === "function") {
+            onProgress(`번호 화합물 구조 조회 중... (${done} / ${total})`);
+          }
+        }
       );
 
       for (const item of numResolved) {
@@ -1330,6 +1524,8 @@
             smiles: dItem.smiles,
             canonical_smiles: rendered.meta.canonical_smiles,
             formula: rendered.meta.formula,
+            pubchem_cid: null,
+            pubchem_url: null,
             has_radical: rendered.meta.has_radical,
             has_generic_atoms: rendered.meta.has_generic_atoms,
             mentions: Math.max(lblCount, 1),
@@ -1355,6 +1551,8 @@
             smiles: res.smiles,
             canonical_smiles: res.canonical_smiles,
             formula: res.formula,
+            pubchem_cid: res.pubchem_cid || null,
+            pubchem_url: res.pubchem_url || null,
             has_radical: res.has_radical,
             has_generic_atoms: res.has_generic_atoms,
             mentions: Math.max(lblCount, 1),
@@ -1522,21 +1720,32 @@
       }
     }
 
-    // 4. Systematic IUPAC candidates via OPSIN/PubChem (max 20 concurrent)
+    // 4. Systematic IUPAC candidates via batched PubChem/OPSIN (4 at a time to respect PubChem rate limit!)
     const iupacCandidates = extractIupacCandidates(normText)
       .filter((c) => !matchedLower.has(c.toLowerCase()))
       .slice(0, 20);
 
     if (iupacCandidates.length > 0) {
-      const resolved = await Promise.all(
-        iupacCandidates.map(async (cand) => {
+      if (typeof onProgress === "function") {
+        onProgress(`IUPAC 후보 (${iupacCandidates.length}개) PubChem 배치 조회 중...`);
+      }
+      const resolved = await runBatched(
+        iupacCandidates,
+        4,
+        220,
+        async (cand) => {
           try {
             const res = await tryExternalApis(cand, renderOpts);
             return [cand, res];
           } catch {
             return [cand, null];
           }
-        })
+        },
+        (done, total) => {
+          if (typeof onProgress === "function") {
+            onProgress(`PubChem 구조 조회 중... (${done} / ${total})`);
+          }
+        }
       );
       for (const [cand, res] of resolved) {
         if (res) {
@@ -1556,6 +1765,8 @@
             smiles: res.smiles,
             canonical_smiles: res.canonical_smiles,
             formula: res.formula,
+            pubchem_cid: res.pubchem_cid || null,
+            pubchem_url: res.pubchem_url || null,
             has_radical: res.has_radical,
             has_generic_atoms: res.has_generic_atoms,
             mentions: Math.max(count, 1),
@@ -1771,6 +1982,8 @@
 
   window.ChemEngine = {
     initRDKit,
+    isGenerativeException,
+    autocompleteCompounds,
     resolveCompound,
     renderMoleculeSvg,
     extractTextFromPdfFile,

@@ -54,6 +54,11 @@ class MoleculeResponse(BaseModel):
     canonical_smiles: str
     formula: str
     molecular_weight: Optional[float] = None
+    pubchem_cid: Optional[int] = None
+    pubchem_url: Optional[str] = None
+    iupac_name: Optional[str] = None
+    xlogp: Optional[float] = None
+    tpsa: Optional[float] = None
     has_generic_atoms: bool = False
     has_radical: bool = False
     radical_count: int = 0
@@ -100,6 +105,8 @@ class ExtractedCard(BaseModel):
     smiles: str
     canonical_smiles: str
     formula: str
+    pubchem_cid: Optional[int] = None
+    pubchem_url: Optional[str] = None
     has_radical: bool = False
     has_generic_atoms: bool = False
     mentions: int = 1

@@ -47,10 +47,11 @@
             <input
               id="query-input"
               type="text"
-              placeholder="예: alpha-benzamidoyl radical, ortho-halobenzamide, meta-nitrobenzoic acid, 2-bromobenzamide..."
+              placeholder="화합물 이름(PubChem 자동완성), CAS 번호, 라디칼(alpha-benzamidoyl radical), SMILES 입력..."
               autocomplete="off"
               spellcheck="false"
             />
+            <div id="autocomplete-list" class="autocomplete-list hidden" role="listbox"></div>
           </div>
           <select id="input-mode" class="mode-select" aria-label="입력 모드">
             <option value="auto">자동 감지</option>
@@ -229,7 +230,7 @@
 
       <div id="paper-loading" class="loading-state hidden">
         <div class="spinner"></div>
-        <span>논문에서 화합물·라디칼 이름을 추출하고 RDKit 구조 카드를 생성하는 중...</span>
+        <span id="paper-loading-text">논문에서 화합물·라디칼 이름을 추출하고 RDKit 구조 카드를 생성하는 중...</span>
       </div>
 
       <div id="paper-results" class="hidden">
